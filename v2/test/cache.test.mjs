@@ -157,19 +157,19 @@ test('条目上限：超过 maxEntries 按最旧淘汰', () => {
   assert.equal(calls.channels, 3);
 });
 
-test('API_CACHE_TTL_MS：默认 60 s，0 关闭，非法值退回默认', () => {
+test('API_CACHE_TTL_MS：默认 900 s，0 关闭，非法值退回默认', () => {
   const saved = process.env.API_CACHE_TTL_MS;
   try {
     delete process.env.API_CACHE_TTL_MS;
     assert.equal(createApiCache().enabled, true);
-    assert.equal(createApiCache().ttlMs, 60_000);
-    // 默认 TTL 用行为验证：第 59 秒命中、第 60 秒失效
+    assert.equal(createApiCache().ttlMs, 900_000);
+    // 默认 TTL 用行为验证：第 899 秒命中、第 900 秒失效
     let clock = 0;
     const { api } = makeApi();
     const def = createApiCache({ now: () => clock });
     const url = urlOf('/api/channels');
     respondApi({ api, cache: def, pathname: '/api/channels', url });
-    clock += 59_999;
+    clock += 899_999;
     assert.equal(respondApi({ api, cache: def, pathname: '/api/channels', url }).cache, 'HIT');
     clock += 1;
     assert.equal(respondApi({ api, cache: def, pathname: '/api/channels', url }).cache, 'MISS');

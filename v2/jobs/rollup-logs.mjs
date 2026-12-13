@@ -28,6 +28,7 @@ import { LOCAL_FILTER } from '../lib/api.mjs';
 import { INSTANCE } from '../lib/instance.mjs';
 import { DAY_MS, TZ_OFFSET_MS, beijingDayStart } from '../lib/time.mjs';
 import { openDashboardDb } from '../store/dashboard.mjs';
+import { pruneRollupsBefore } from '../store/site-rollups.mjs';
 import {
   BUSY_BACKOFF_MS,
   BUSY_RETRIES,
@@ -240,6 +241,7 @@ function archiveDay(db, { site, day, fromMs, toMs, updatedAt, retry }) {
           db.prepare(ARCHIVE_UPSERT_SQL).run(site, day, updatedAt, fromMs, toMs).changes,
         );
         const deleted = Number(db.prepare(DELETE_DAY_SQL).run(fromMs, toMs).changes);
+        pruneRollupsBefore(db, fromMs, toMs);
         db.exec('COMMIT');
         committed = true;
         return { archived, deleted };

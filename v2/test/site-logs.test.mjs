@@ -48,23 +48,30 @@ function makeDb(rows = []) {
   };
 }
 
-test('打开站点库时补齐聚合覆盖索引，看板聚合走 index-only scan', () => {
+test('打开站点库时开启 WAL、建齐增量物化表与 idx_logs_t 并清理旧宽索引', () => {
   const t = makeDb();
   try {
+    const mode = String(t.db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase();
+    assert.equal(mode, 'wal', '写入模式应开启 WAL');
+    const tables = t.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((r) => r.name);
+    for (const name of ['agg_meta', 'agg_hourly', 'agg_hourly_user', 'agg_15m_channel']) {
+      assert.ok(tables.includes(name), `缺少物化表 ${name}：${tables.join(',')}`);
+    }
     const names = t.db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_logs_%' ORDER BY name")
       .all()
       .map((r) => r.name);
-    assert.ok(names.includes('idx_logs_agg'), `缺少 idx_logs_agg：${names.join(',')}`);
-    assert.ok(names.includes('idx_logs_overview'), `缺少 idx_logs_overview：${names.join(',')}`);
-    assert.ok(names.includes('idx_logs_channels'), `缺少 idx_logs_channels：${names.join(',')}`);
+    assert.deepEqual(names, ['idx_logs_t']);
 
     const ro = openLogsDb(t.file, { readOnly: true });
     try {
       const plan = ro
-        .prepare("EXPLAIN QUERY PLAN SELECT SUM(cost) FROM logs WHERE log_type = 2 AND t_ms BETWEEN 0 AND 1")
+        .prepare('EXPLAIN QUERY PLAN SELECT SUM(cost) FROM agg_hourly WHERE hour_ms BETWEEN 0 AND 1')
         .all();
-      assert.match(JSON.stringify(plan), /COVERING INDEX/);
+      assert.match(JSON.stringify(plan), /agg_hourly/);
     } finally {
       ro.close();
     }
@@ -73,51 +80,15 @@ test('打开站点库时补齐聚合覆盖索引，看板聚合走 index-only sc
   }
 });
 
-// 与 v2/lib/api.mjs channels() 的三条 SQL 同列：渠道汇总、渠道×模型、渠道延迟分位数。
-// 断言覆盖索引能让它们都走 index-only scan（不回表读 3 KB 的堆表行）。
-const CHANNELS_AGG_SQL = `SELECT channel_id,
-        MAX(channel_name) AS channel_name,
-        COUNT(*) AS requests,
-        COALESCE(SUM(cost), 0) AS revenue,
-        COALESCE(SUM(quota_raw), 0) AS quota,
-        COALESCE(SUM(input_total), 0) AS input_total,
-        COALESCE(SUM(output), 0) AS output,
-        COALESCE(SUM(cache_read), 0) AS cache_read,
-        COALESCE(SUM(input_uncached), 0) AS input_uncached,
-        COALESCE(SUM(latency_ms), 0) AS latency_sum,
-        MAX(t_ms) AS last_t
-   FROM logs
-  WHERE log_type = 2 AND (token_name IS NULL OR token_name <> 'Model test') AND t_ms BETWEEN ? AND ?
-  GROUP BY channel_id
-  ORDER BY revenue DESC, requests DESC, channel_id ASC`;
-
-const CHANNELS_TOP_MODEL_SQL = `SELECT channel_id AS group_key, model,
-        COALESCE(SUM(cost), 0) AS revenue,
-        COALESCE(SUM(input_total), 0) AS input_total,
-        COALESCE(SUM(output), 0) AS output
-   FROM logs
-  WHERE log_type = 2 AND (token_name IS NULL OR token_name <> 'Model test') AND t_ms BETWEEN ? AND ?
-  GROUP BY channel_id, model`;
-
-const CHANNELS_LATENCY_SQL = `WITH ranked AS (
-    SELECT channel_id, latency_ms,
-           ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY latency_ms) - 1 AS rn,
-           COUNT(*) OVER (PARTITION BY channel_id) AS cnt
-      FROM logs
-     WHERE log_type = 2 AND (token_name IS NULL OR token_name <> 'Model test')
-       AND t_ms BETWEEN ? AND ? AND latency_ms IS NOT NULL
-  )
-  SELECT channel_id, MAX(cnt) AS cnt FROM ranked GROUP BY channel_id`;
-
-test('/api/channels 的三条聚合都走 idx_logs_channels 的覆盖索引', () => {
-  const t = makeDb([
-    // 造几行，保证 planner 的统计不是完全空表
-    ...Array.from({ length: 20 }, (_, i) => ({
+test('insertLogs 同事务增量维护物化表（排除 Model test 与非消费行）', () => {
+  const baseHour = Math.floor(1_700_000_000_000 / 3_600_000) * 3_600_000;
+  const t = makeDb(
+    Array.from({ length: 20 }, (_, i) => ({
       req_id: `r${i}`,
       site: 's',
       source_kind: 'k',
       input_format: 'f',
-      t_ms: 1_700_000_000_000 + i * 1000,
+      t_ms: baseHour + i * 1000,
       t_local: '2026-11-01 00:00:00',
       token_name: i % 5 === 0 ? 'Model test' : 'tk',
       channel_id: i % 3,
@@ -133,34 +104,41 @@ test('/api/channels 的三条聚合都走 idx_logs_channels 的覆盖索引', ()
       log_type: 2,
       raw_json: '{}',
     })),
-  ]);
+  );
   try {
-    for (const sql of [CHANNELS_AGG_SQL, CHANNELS_TOP_MODEL_SQL, CHANNELS_LATENCY_SQL]) {
-      const plan = t.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0, 1);
-      const detail = plan.map((r) => r.detail).join(' | ');
-      assert.match(detail, /USING COVERING INDEX idx_logs_channels/, `未走覆盖索引：${detail}`);
-    }
+    const agg = t.db
+      .prepare('SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(cost), 0) AS cost FROM agg_hourly')
+      .get();
+    assert.equal(agg.reqs, 16, '4 条 Model test 应被排除');
+    assert.ok(Math.abs(agg.cost - 1.6) < 1e-9);
+    const meta = Object.fromEntries(t.db.prepare('SELECT key, value FROM agg_meta').all().map((r) => [r.key, r.value]));
+    assert.equal(meta.logs_count, '20');
   } finally {
     t.cleanup();
   }
 });
 
-test('老库缺 group_name 列时仍能建索引（索引只包含必需列）', () => {
+test('老库缺 group_name / user_name 列时仍能同步物化表并清理旧索引', () => {
   const dir = makeTempDir('v2-site-logs-old-');
   const file = path.join(dir, 'old.db');
   const raw = new DatabaseSync(file);
-  // api.mjs 把 group_name 当可选列；旧站点库没有它，索引若引用这列会直接建失败
-  const oldSchema = LOGS_SCHEMA.replace('\n  group_name       TEXT,', '');
+  const oldSchema = LOGS_SCHEMA
+    .replace('\n  group_name       TEXT,', '')
+    .replace('\n  user_name        TEXT,', '');
   assert.ok(!oldSchema.includes('group_name'), '测试前提：建表语句要真的去掉 group_name');
+  assert.ok(!oldSchema.includes('user_name'), '测试前提：建表语句要真的去掉 user_name');
   raw.exec(oldSchema);
+  raw.exec('CREATE INDEX idx_logs_channels ON logs(t_ms, channel_id)');
   raw.close();
   try {
     const db = openLogsDb(file);
     try {
-      const names = db
+      const legacy = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_logs_channels'")
         .all();
-      assert.equal(names.length, 1);
+      assert.equal(legacy.length, 0, '旧宽覆盖索引应被清理');
+      const meta = db.prepare("SELECT value FROM agg_meta WHERE key = 'schema_version'").get();
+      assert.equal(meta?.value, '1');
     } finally {
       db.close();
     }

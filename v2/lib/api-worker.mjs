@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 
 import { createApi } from './api.mjs';
+import { API_ROUTES, openSourceDb } from './api-routes.mjs';
 import { createRuntimeSettingsStore } from './runtime-settings.mjs';
-import { API_ROUTES, openSourceDb } from '../server.mjs';
 
 const {
   sourcePath,
@@ -24,20 +24,41 @@ const {
 
 const source = openSourceDb(sourcePath);
 const dashboard = new DatabaseSync(dashboardPath, { readOnly: true });
-dashboard.exec('PRAGMA busy_timeout = 3000');
+dashboard.exec('PRAGMA busy_timeout = 10000');
 
 const settingsStore = createRuntimeSettingsStore({
   dataDir: settingsDataDir,
   collectionDefaults,
 });
 
+function readCollectorStatusSafe() {
+  try {
+    return settingsStore.readCollectorStatus();
+  } catch {
+    return {
+      state: 'unconfirmed',
+      observedRevision: null,
+      updatedAt: null,
+      effective: { logsMinutes: null, spendMinutes: null },
+      overrides: { logs: false, spend: false },
+      logsEnabled: null,
+      error: '采集器状态文件不可读，已按未确认展示',
+    };
+  }
+}
+
 const api = createApi({
   source,
   dashboard,
   config,
   siteName,
+  siteDisplayName,
   sourceLabel,
   getHealthSettings: () => settingsStore.read().settings.health,
+  getServiceHealthInput: () => ({
+    settings: settingsStore.read().settings,
+    collector: readCollectorStatusSafe(),
+  }),
   siteBaseUrl,
 });
 

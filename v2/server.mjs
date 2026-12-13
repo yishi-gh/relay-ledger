@@ -13,9 +13,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import { createApi } from './lib/api.mjs';
 import { createApiQueryRunner } from './lib/api-runner.mjs';
+import { API_ROUTES, openSourceDb } from './lib/api-routes.mjs';
 import { loadConfig, resolveConfigFile } from './lib/config.mjs';
 import { ensureDataDirs, INSTANCE, INSTANCE_FILE } from './lib/instance.mjs';
 import {
@@ -28,7 +30,10 @@ import { buildServiceHealth } from './lib/service-health.mjs';
 import { createCollectionRefreshStore, resourcesForView } from './lib/collection-refresh.mjs';
 import { createSiteLogoService } from './lib/site-logos.mjs';
 import { openDashboardDb, syncAccounts } from './store/dashboard.mjs';
-import { ensureAggIndexes, LOGS_SCHEMA } from './store/site-logs.mjs';
+import { openLogsDb } from './store/site-logs.mjs';
+import { readRollupState } from './store/site-rollups.mjs';
+
+export { API_ROUTES, openSourceDb };
 
 const V2_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(V2_DIR, '..');
@@ -111,45 +116,45 @@ function parseArgs(argv) {
   return opts;
 }
 
-// 站点库单行约 3 KB，聚合查询要回表读大量页；磁盘只有几 MB/s 时这层随机读
-// 比 SQL 本身更贵。把库文件映射进内存后 overview 约 3 倍提升，代价是常驻 RSS
-// 随访问页增长（280 MB 的库实测 50 MB → 178 MB）。
-const MMAP_BYTES = 512 * 1024 * 1024;
+const COMPRESSIBLE_EXT = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt']);
+const GZIP_MIN_BYTES = 1024;
+const staticGzipCache = new Map();
 
-/**
- * 打开只读源库。库文件不存在时先按采集器的表结构建一个空库，让面板以「暂无数据」
- * 启动——首次部署往往还没跑过采集，直接抛错会把「上去看一眼」变成「先跑命令行」。
- */
-export function openSourceDb(file) {
-  const resolved = path.resolve(file);
-  if (!fs.existsSync(resolved)) {
-    fs.mkdirSync(path.dirname(resolved), { recursive: true });
-    const created = new DatabaseSync(resolved);
-    created.exec(LOGS_SCHEMA);
-    ensureAggIndexes(created);
-    created.close();
-    console.warn(`[v2] 源库不存在，已创建空库：${resolved}（等待采集器写入）`);
+function acceptsGzip(req) {
+  return /\bgzip\b/i.test(String(req?.headers?.['accept-encoding'] ?? ''));
+}
+
+function getCompressedFile(file, stat) {
+  const cacheKey = `${file}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+  const cached = staticGzipCache.get(cacheKey);
+  if (cached) return cached;
+  const gz = zlib.gzipSync(fs.readFileSync(file), { level: 5 });
+  staticGzipCache.set(cacheKey, gz);
+  while (staticGzipCache.size > 32) {
+    staticGzipCache.delete(staticGzipCache.keys().next().value);
   }
-  // 只读打开：不建表、不写 PRAGMA、不留 -wal
-  const db = new DatabaseSync(resolved, { readOnly: true });
-  // 连接级设置，不落盘，也不改变库文件
-  db.exec('PRAGMA busy_timeout = 3000');
-  db.exec(`PRAGMA mmap_size = ${MMAP_BYTES}`);
-  return db;
+  return gz;
 }
 
 function sendJson(res, status, body, options = {}) {
   sendPayload(res, status, JSON.stringify(body), options);
 }
 
-function sendPayload(res, status, payload, { head = false, headers = {} } = {}) {
-  res.writeHead(status, {
+function sendPayload(res, status, payload, { head = false, headers = {}, compress = false } = {}) {
+  let body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  const outHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
     ...headers,
-  });
-  res.end(head ? undefined : payload);
+  };
+  if (compress && body.length >= GZIP_MIN_BYTES) {
+    body = zlib.gzipSync(body, { level: 5 });
+    outHeaders['Content-Encoding'] = 'gzip';
+    outHeaders.Vary = 'Accept-Encoding';
+  }
+  outHeaders['Content-Length'] = body.length;
+  res.writeHead(status, outHeaders);
+  res.end(head ? undefined : body);
 }
 
 function sendError(res, status, code, message, { head = false } = {}) {
@@ -216,16 +221,41 @@ function safeJoin(root, urlPath) {
   return target;
 }
 
-function serveFile(res, file, { head = false, status = 200, immutable = false } = {}) {
+function serveFile(req, res, file, { head = false, status = 200, immutable = false } = {}) {
   const stat = fs.statSync(file);
   if (!stat.isFile()) return false;
   const ext = path.extname(file).toLowerCase();
+  const cacheControl = ext === '.html' ? 'no-cache' : immutable
+    ? IMMUTABLE_CACHE
+    : NO_CACHE_EXT.has(ext) ? 'no-cache' : 'public, max-age=300';
+  const etag = !immutable
+    ? `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`
+    : null;
+  if (etag && req?.headers?.['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
+    res.end();
+    return true;
+  }
+  const shouldGzip = COMPRESSIBLE_EXT.has(ext) && acceptsGzip(req) && stat.size >= GZIP_MIN_BYTES;
+  if (shouldGzip) {
+    const gz = getCompressedFile(file, stat);
+    const outHeaders = {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Content-Length': gz.length,
+      'Cache-Control': cacheControl,
+      'Content-Encoding': 'gzip',
+      Vary: 'Accept-Encoding',
+      ...(etag ? { ETag: etag } : {}),
+    };
+    res.writeHead(status, outHeaders);
+    res.end(head ? undefined : gz);
+    return true;
+  }
   res.writeHead(status, {
     'Content-Type': MIME[ext] ?? 'application/octet-stream',
     'Content-Length': stat.size,
-    'Cache-Control': ext === '.html' ? 'no-cache' : immutable
-      ? IMMUTABLE_CACHE
-      : NO_CACHE_EXT.has(ext) ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control': cacheControl,
+    ...(etag ? { ETag: etag } : {}),
   });
   if (head) {
     res.end();
@@ -235,14 +265,14 @@ function serveFile(res, file, { head = false, status = 200, immutable = false } 
   return true;
 }
 
-function serveStatic(res, pathname, { head, webDir }) {
+function serveStatic(req, res, pathname, { head, webDir }) {
   let rel = pathname.slice(1);
   if (rel === '' || rel.endsWith('/')) rel += 'index.html';
   const file = safeJoin(webDir, rel);
   if (!file) return sendError(res, 400, 'bad_path', '非法路径', { head });
 
   try {
-    if (serveFile(res, file, { head, immutable: isImmutableAsset(pathname) })) return undefined;
+    if (serveFile(req, res, file, { head, immutable: isImmutableAsset(pathname) })) return undefined;
   } catch (err) {
     if (err.code !== 'ENOENT' && err.code !== 'EISDIR' && err.code !== 'ENOTDIR') throw err;
   }
@@ -254,44 +284,11 @@ function serveStatic(res, pathname, { head, webDir }) {
   return sendText(res, 404, 'Not Found', { head });
 }
 
-/** 前端要显示的站点名与上游地址来自实例配置，不在 api 层再解析一次 */
-function metaOf(api) {
-  return {
-    ...api.meta(),
-    site_name: INSTANCE.site.name,
-    base_url: INSTANCE.site.base_url,
-  };
-}
-
-export const API_ROUTES = {
-  '/api/meta': metaOf,
-  '/api/overview': (api, url) => api.overview(url.searchParams),
-  '/api/trend': (api, url) => api.trend(url.searchParams),
-  '/api/profit': (api, url) => api.profit(url.searchParams),
-  '/api/channels': (api, url) => api.channels(url.searchParams),
-  '/api/groups': (api, url) => api.groups(url.searchParams),
-  '/api/users': (api, url) => api.users(url.searchParams),
-  '/api/models': (api, url) => api.models(url.searchParams),
-  '/api/capital': (api, url) => api.capital(url.searchParams),
-  '/api/upstreams': (api, url) => api.upstreams(url.searchParams),
-  '/api/quality': (api) => api.quality(),
-  '/api/errors': (api, url) => api.errors(url.searchParams),
-  '/api/status': (api, url) => api.status(url.searchParams),
-  '/api/routes': (api) => api.routeGraph(),
-  '/api/rows': (api, url) => api.rows(url.searchParams),
-  '/api/healthz': () => ({ ok: true }),
-};
-
 /**
  * GET /api/* 的进程内缓存。
  *
- * 动机：冷缓存下 /api/channels 要 8 s 左右（单线程同步 sqlite，期间整个服务不可用），
- * 前端每 15 分钟整点后才刷新一次，数据延迟 60 s 对看板没有可见影响。
- *
- * - key = 完整 path + query string，value 是已经序列化好的响应体，命中时省掉查库和 JSON.stringify。
- * - 只由调用方缓存成功的 200；抛错的请求（400/500）到不了 set，4xx（未知接口）走 404 分支也不进缓存。
- * - 条目上限 maxEntries，超了按插入顺序删最早的（Map 天然按插入顺序迭代，够用，不做精确 LRU）。
- * - TTL 固定窗口、命中不续期：数据最多落后 ttlMs，不会因为持续访问一直不更新。
+ * - key = 完整 path + query string + 版本号，value 是已经序列化好的响应体；
+ * - TTL 缺省 900s（15 分钟，与采集周期对齐），数据变更由 collectionStore/routingVersion 自动失效；
  * - API_CACHE_TTL_MS=0 关闭缓存（调试用）。
  */
 export function createApiCache({ ttlMs = cacheTtlFromEnv(), maxEntries = 200, now = Date.now } = {}) {
@@ -327,33 +324,46 @@ export function createApiCache({ ttlMs = cacheTtlFromEnv(), maxEntries = 200, no
   };
 }
 
-/** API_CACHE_TTL_MS：缺省 60 s，0 关闭；非法值退回默认，避免一个笔误把缓存变成永久 */
+/** API_CACHE_TTL_MS：缺省 900 s（15 分钟，与采集周期一致），0 关闭；非法值退回默认 */
 function cacheTtlFromEnv(raw = process.env.API_CACHE_TTL_MS) {
-  if (raw == null || raw === '') return 60_000;
+  if (raw == null || raw === '') return 900_000;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : 60_000;
+  return Number.isFinite(value) && value >= 0 ? value : 900_000;
 }
 
-function apiCacheKey({ api, pathname, url, collectionStore }) {
+export function apiCacheKey({ api, pathname, url, collectionStore, now = Date.now }) {
   const version = typeof api?.cacheVersion === 'function' ? api.cacheVersion() : 'none';
-  return `${pathname}${url.search}|v=${version}${collectionStore ? `|c=${collectionStore.version(pathname)}` : ''}`;
+  const collectionPart = collectionStore ? `|c=${collectionStore.version(pathname, url)}` : '';
+  let minutePart = '';
+  if (pathname === '/api/view') {
+    const range = url.searchParams.get('range');
+    const viewName = url.searchParams.get('name');
+    if (range === 'today' || viewName === 'system' || viewName === 'routes') {
+      minutePart = `|m=${Math.floor(now() / 60_000)}`;
+    }
+  }
+  return `${pathname}${url.search}|v=${version}${collectionPart}${minutePart}`;
 }
 
 /**
  * 跑一个 /api/* 请求并处理缓存。未知接口返回 null，由调用方回 404。
  * 返回的 payload 是 JSON 字符串，cache 是 'HIT' / 'MISS'（不缓存的接口为 null）。
  */
-export function respondApi({ api, cache, pathname, url, collectionStore = null }) {
+export function respondApi({ api, cache, pathname, url, collectionStore = null, now = Date.now }) {
   const handler = API_ROUTES[pathname];
   if (!handler) return null;
   const cacheable = pathname !== '/api/healthz';
   // 归属随路由快照变化：key 带快照身份，旧 HIT 在快照更新后自动失效；TTL 与容量不变
-  const key = cacheable ? apiCacheKey({ api, pathname, url, collectionStore }) : '';
+  const key = cacheable ? apiCacheKey({ api, pathname, url, collectionStore, now }) : '';
   if (cacheable) {
     const hit = cache.get(key);
     if (hit !== null) return { payload: hit, cache: 'HIT' };
   }
-  const payload = JSON.stringify(handler(api, url));
+  const raw = handler(api, url);
+  const body = pathname === '/api/meta'
+    ? { ...raw, site_name: raw.site_name ?? INSTANCE.site.name, base_url: raw.base_url ?? INSTANCE.site.base_url }
+    : raw;
+  const payload = JSON.stringify(body);
   if (cacheable) cache.set(key, payload);
   return { payload, cache: cacheable && cache.enabled ? 'MISS' : null };
 }
@@ -370,16 +380,17 @@ export async function respondApiAsync({
   collectionStore = null,
   queryRunner = null,
   signal = null,
+  now = Date.now,
 }) {
   if (!queryRunner) {
-    return respondApi({ api, cache, pathname, url, collectionStore });
+    return respondApi({ api, cache, pathname, url, collectionStore, now });
   }
   const handler = API_ROUTES[pathname];
   if (!handler) return null;
   if (pathname === '/api/healthz') {
     return { payload: JSON.stringify(handler(api, url)), cache: null };
   }
-  const key = apiCacheKey({ api, pathname, url, collectionStore });
+  const key = apiCacheKey({ api, pathname, url, collectionStore, now });
   const hit = cache.get(key);
   if (hit !== null) return { payload: hit, cache: 'HIT' };
   const payload = await queryRunner.run({ key, pathname, search: url.search, signal });
@@ -696,7 +707,7 @@ export function createRequestHandler({
           from,
           to,
         });
-        sendPayload(res, 200, JSON.stringify(payload), { head });
+        sendPayload(res, 200, JSON.stringify(payload), { head, compress: acceptsGzip(req) });
         return;
       }
 
@@ -764,6 +775,7 @@ export function createRequestHandler({
             collectionStore,
             queryRunner,
             signal: controller?.signal ?? null,
+            now,
           });
         } finally {
           if (onClose) res.off('close', onClose);
@@ -775,12 +787,13 @@ export function createRequestHandler({
         }
         sendPayload(res, 200, result.payload, {
           head,
+          compress: acceptsGzip(req),
           headers: result.cache ? { 'X-Cache': result.cache } : {},
         });
         return;
       }
 
-      serveStatic(res, pathname, { head, webDir });
+      serveStatic(req, res, pathname, { head, webDir });
     } catch (err) {
       if (err?.name === 'AbortError' || res.destroyed) return;
       if (err instanceof RangeError || err instanceof TypeError) {
@@ -795,23 +808,19 @@ export function createRequestHandler({
 }
 
 /**
- * 首屏预热：默认 7 天区间的 overview/trend/profit/channels/capital 各跑一次，
- * 把首屏要读的页读进 page cache，并顺带填热进程内缓存。
- * 经工作线程逐项异步执行，不阻塞监听与主线程，也不阻塞 fast 通道的 /api/meta；WARMUP=0 关闭。
+ * 首屏预热：只预热与前端默认路由匹配的 `/api/view?name=overview&range=24h` 与 `7d`，
+ * 填热进程内缓存并消除首次访问的冷编译/冷页开销；WARMUP=0 关闭。
  */
-function warmup({ api, cache, collectionStore, queryRunner }) {
+export async function warmup({ api, cache, collectionStore, queryRunner }) {
   if (process.env.WARMUP === '0') {
     console.log('[warmup] skipped');
-    return;
+    return { skipped: true, failed: 0 };
   }
-  setImmediate(async () => {
+  const run = async () => {
     const startedAt = Date.now();
     const jobs = [
-      ['/api/overview', ''],
-      ['/api/trend', '?granularity=day'],
-      ['/api/profit', '?granularity=day'],
-      ['/api/channels', ''],
-      ['/api/capital', ''],
+      ['/api/view', '?name=overview&range=24h'],
+      ['/api/view', '?name=overview&range=7d'],
     ];
     let failed = 0;
     for (const [pathname, search] of jobs) {
@@ -820,10 +829,16 @@ function warmup({ api, cache, collectionStore, queryRunner }) {
         await respondApiAsync({ api, cache, pathname, url, collectionStore, queryRunner });
       } catch (err) {
         failed += 1;
-        console.warn(`[warmup] ${pathname} 预热失败: ${err.message}`);
+        console.warn(`[warmup] ${pathname}${search} 预热失败: ${err.message}`);
       }
     }
     console.log(`[warmup] ${failed === 0 ? 'ok' : `完成，失败 ${failed} 项`} ${Date.now() - startedAt}ms`);
+    return { skipped: false, failed };
+  };
+  return new Promise((resolve) => {
+    setImmediate(() => {
+      resolve(run());
+    });
   });
 }
 
@@ -854,6 +869,24 @@ function main() {
     sourcePath = INSTANCE.paths.siteDbFile;
   }
   const sourceLabel = displayPath(sourcePath);
+
+  const isRelayDb = Boolean(INSTANCE.paths.relayDb)
+    && path.resolve(sourcePath) === path.resolve(INSTANCE.paths.relayDb);
+  if (!isRelayDb && fs.existsSync(sourcePath)) {
+    const probe = new DatabaseSync(sourcePath, { readOnly: true });
+    let ready = false;
+    try {
+      ready = readRollupState(probe).ready;
+    } finally {
+      probe.close();
+    }
+    if (!ready) {
+      const syncStart = Date.now();
+      const rw = openLogsDb(sourcePath);
+      rw.close();
+      console.log(`[v2] 增量物化表已就绪（${Date.now() - syncStart}ms）`);
+    }
+  }
 
   const source = openSourceDb(sourcePath);
   const { file: configFile, writable: configWritable } = resolveConfigFile(V2_DIR);
@@ -887,8 +920,13 @@ function main() {
     dashboard,
     config,
     siteName: opts.site,
+    siteDisplayName: INSTANCE.site.name,
     sourceLabel,
     getHealthSettings: () => settingsStore.read().settings.health,
+    getServiceHealthInput: () => ({
+      settings: settingsStore.read().settings,
+      collector: collectorStatusOf(settingsStore),
+    }),
     siteBaseUrl: INSTANCE.site.base_url,
   });
   const cache = createApiCache();

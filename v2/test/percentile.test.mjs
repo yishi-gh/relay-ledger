@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { createApi } from '../lib/api.mjs';
 import { openDashboardDb } from '../store/dashboard.mjs';
+import { insertLogs, LOGS_SCHEMA, openLogsDb } from '../store/site-logs.mjs';
 
 /** 改造前 api.mjs 里的实现，仅作对拍基线 */
 function jsPercentile(values, p) {
@@ -210,5 +211,86 @@ test('对拍：与改造前的 JS 实现逐位一致（含渠道分区）', () =
     }
   } finally {
     close();
+  }
+});
+
+test('物化直方图路径：0/单样本精确，多样本相对误差 ≤ 2.5%', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2-pct-rollup-'));
+  const sourceFile = path.join(dir, 'source.db');
+  const raw = new DatabaseSync(sourceFile);
+  raw.exec(LOGS_SCHEMA);
+  raw.close();
+
+  const rw = openLogsDb(sourceFile);
+  const rnd = mulberry32(20261103);
+  const baseHour = Math.floor(FROM / 3_600_000) * 3_600_000 + 3_600_000;
+  const rows = [];
+  const ch1Vals = [];
+  for (let i = 0; i < 600; i += 1) {
+    const latency = Math.round(50 + rnd() * 120_000);
+    ch1Vals.push(latency);
+    rows.push({
+      req_id: `h1_${i}`,
+      site: 'test',
+      source_kind: 'k',
+      input_format: 'f',
+      t_ms: baseHour + i * 1000,
+      t_local: '2026-11-01 00:00:00',
+      channel_id: 1,
+      channel_name: '渠道1',
+      model: 'm',
+      token_name: 't1',
+      cost: 1,
+      quota_raw: 0,
+      input_total: 10,
+      input_uncached: 10,
+      cache_read: 0,
+      cache_write: 0,
+      output: 5,
+      latency_ms: latency,
+      first_token_ms: 100,
+      log_type: 2,
+      raw_json: '',
+    });
+  }
+  rows.push({
+    ...rows[0],
+    req_id: 'h2_single',
+    channel_id: 2,
+    channel_name: '渠道2',
+    latency_ms: 4321,
+  });
+  rows.push({
+    ...rows[0],
+    req_id: 'h3_zero',
+    channel_id: 3,
+    channel_name: '渠道3',
+    latency_ms: 0,
+  });
+  insertLogs(rw, rows);
+  rw.close();
+
+  const source = new DatabaseSync(sourceFile, { readOnly: true });
+  const dashboard = openDashboardDb(path.join(dir, 'dashboard.db'));
+  const api = createApi({
+    source,
+    dashboard,
+    config: { currency: 'USD', quota_per_unit: 500000, accounts: [] },
+    siteName: 'test',
+    sourceLabel: 'db/sites/test.db',
+  });
+  try {
+    const chMap = channelLatency(api);
+    assert.deepEqual(chMap.get(2), { p50: 4321, p95: 4321 }, '单样本应精确');
+    assert.deepEqual(chMap.get(3), { p50: 0, p95: 0 }, '0 ms 样本应精确');
+    const exactP50 = jsPercentile(ch1Vals, 0.5);
+    const exactP95 = jsPercentile(ch1Vals, 0.95);
+    const approx = chMap.get(1);
+    assert.ok(Math.abs(approx.p50 - exactP50) / exactP50 <= 0.025, `p50 误差超限: ${approx.p50} vs ${exactP50}`);
+    assert.ok(Math.abs(approx.p95 - exactP95) / exactP95 <= 0.025, `p95 误差超限: ${approx.p95} vs ${exactP95}`);
+  } finally {
+    source.close();
+    dashboard.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

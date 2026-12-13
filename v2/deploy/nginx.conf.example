@@ -15,6 +15,7 @@
 #   - /var/www/certbot             80 端口 ACME 校验的 webroot
 #   - 127.0.0.1:8788               面板本体（v2/server.mjs），与 relay-panel.service 一致
 #   - 127.0.0.1:8790               登录服务（v2/tools/panel-auth.mjs），与 relay-auth.service 一致
+#   - /opt/relay-ledger            项目根目录（静态资源由 nginx 直接从 frontend/dist/assets/ 下发）
 #
 # 依赖：nginx 需编译 http_auth_request 模块，`nginx -V 2>&1 | grep auth_request` 可确认。
 #
@@ -28,6 +29,16 @@
 # /login（POST 表单）与 /logout 也需要它：前者做限速判断，后者只清 Cookie。
 
 # 80 端口：ACME 校验 + 全量跳 https
+upstream relay_panel {
+    server 127.0.0.1:8788;
+    keepalive 32;
+}
+
+upstream relay_auth {
+    server 127.0.0.1:8790;
+    keepalive 16;
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -69,8 +80,9 @@ server {
 
     # ---------------------------------------------------------------- 登录服务
     location = /login {
-        proxy_pass http://127.0.0.1:8790;
+        proxy_pass http://relay_auth;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -82,8 +94,9 @@ server {
     # auth_request 子请求：只回 204 / 401，无 body
     location = /verify {
         internal;
-        proxy_pass http://127.0.0.1:8790;
+        proxy_pass http://relay_auth;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         # auth_request 的标准写法：子请求不需要原请求体
@@ -95,11 +108,21 @@ server {
     }
 
     location = /logout {
-        proxy_pass http://127.0.0.1:8790;
+        proxy_pass http://relay_auth;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header Cookie $http_cookie;
+    }
+
+    # 带内容 hash 的前端静态产物由 nginx 直接下发，跳过 /verify 鉴权子请求与 Node 代理
+    location ^~ /assets/ {
+        alias /opt/relay-ledger/frontend/dist/assets/;
+        gzip_static on;
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        access_log off;
     }
 
     # ---------------------------------------------------------------- 面板本体
@@ -107,7 +130,7 @@ server {
         auth_request /verify;
         error_page 401 = @login;
 
-        proxy_pass http://127.0.0.1:8788;
+        proxy_pass http://relay_panel;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

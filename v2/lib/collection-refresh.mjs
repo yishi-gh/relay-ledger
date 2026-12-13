@@ -30,6 +30,18 @@ const CACHE_RESOURCES = {
   '/api/upstreams': ['logs', 'spend', 'routes'], '/api/capital': ['logs', 'spend', 'routes'],
 };
 
+function cacheResourcesFor(pathname, url = null) {
+  if (pathname === '/api/view') {
+    const viewName = url?.searchParams?.get('name');
+    if (viewName && Object.hasOwn(PAGE_RESOURCES, viewName)) {
+      const list = PAGE_RESOURCES[viewName];
+      // 所有视图返回体都携带 meta（依赖 logs）；system 也依赖 logs/errors/httpErrors
+      return list.includes('logs') ? list : ['logs', ...list];
+    }
+  }
+  return CACHE_RESOURCES[pathname] ?? Object.keys(COLLECTION_RESOURCES);
+}
+
 export function resourcesForView(view) {
   if (!Object.hasOwn(PAGE_RESOURCES, view)) throw new RangeError('未知的看板页面');
   return PAGE_RESOURCES[view];
@@ -123,10 +135,12 @@ export function createCollectionRefreshStore(db, { now = Date.now, isAlive = pro
   function read(resources) {
     return { groups: resources.map(group), revision: version() };
   }
-  function version(pathname) {
-    const resources = CACHE_RESOURCES[pathname] ?? Object.keys(COLLECTION_RESOURCES);
+  function version(pathname, url = null) {
+    const resources = cacheResourcesFor(pathname, url);
+    const rows = db.prepare('SELECT resource, completed_id, last_success_at FROM collection_refresh').all();
+    const byResource = new Map(rows.map((r) => [r.resource, r]));
     return resources.map((resource) => {
-      const row = rowOf(resource);
+      const row = byResource.get(resource);
       return `${resource}:${row?.completed_id ?? 0}:${row?.last_success_at ?? 0}`;
     }).join('|');
   }

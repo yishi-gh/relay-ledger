@@ -13,10 +13,24 @@ import {
   readSpendSum,
 } from '../store/dashboard.mjs';
 import crypto from 'node:crypto';
-import { readChannelStates, readLiveChannelIds } from '../store/channel-state.mjs';
+import { readChannelStates } from '../store/channel-state.mjs';
 import { readRoutingSnapshot } from '../store/channel-routing.mjs';
+import { readRollupState } from '../store/site-rollups.mjs';
 import { listActiveAlerts } from '../store/alerts.mjs';
 import { buildChannelAssociations } from './channel-associations.mjs';
+import {
+  queryChannelRevenueMap,
+  queryChannelsAndTopModels,
+  queryGroupsAndTopModels,
+  queryModelChannelRows,
+  queryOverviewMetrics,
+  queryProfitRevenueRows,
+  queryStatusRequests,
+  queryTopGroupByChannel,
+  queryTrendRows,
+  queryUserRows,
+} from './api-rollups.mjs';
+import { buildServiceHealth } from './service-health.mjs';
 import {
   computeMargin,
   evaluateLedger,
@@ -25,6 +39,7 @@ import {
 import { SHARED_DEFAULTS } from './runtime-settings.mjs';
 import {
   DAY_MS,
+  TZ_OFFSET_MS,
   beijingDayStart,
   dayKey,
   formatLocal,
@@ -97,17 +112,14 @@ function isMissingTableError(err) {
 const snapshotVersionMemo = new WeakMap();
 
 /**
- * 轻量快照版本：只读 raw row，不做 payload 的 JSON parse/normalize。
- * 摘要包含 payload + synced_at + last_attempt_at + last_error：
- * 同一 synced_at 换 payload、或成功后再记录失败，都会换版本。
+ * 轻量快照版本：只读元数据与 `length(payload)`，避免每次请求把大段 JSON 拖进 Node。
  * 缺表 → 'none'；库关闭/损坏等其它错误向上抛。
- * 同一连接上 raw 内容不变时复用摘要（HIT 路径不重复 hash）。
  */
 export function readRoutingSnapshotVersion(db) {
   let row;
   try {
     row = db.prepare(
-      'SELECT payload, synced_at, last_attempt_at, last_error FROM channel_routing_snapshot WHERE id = 1',
+      'SELECT synced_at, last_attempt_at, last_error, length(payload) AS payload_len FROM channel_routing_snapshot WHERE id = 1',
     ).get() ?? null;
   } catch (err) {
     if (isMissingTableError(err)) return 'none';
@@ -118,7 +130,7 @@ export function readRoutingSnapshotVersion(db) {
     row.synced_at == null ? '' : String(row.synced_at),
     row.last_attempt_at == null ? '' : String(row.last_attempt_at),
     row.last_error == null ? '' : String(row.last_error),
-    row.payload == null ? '' : String(row.payload),
+    row.payload_len == null ? '' : String(row.payload_len),
   ].join('\u0000');
   const memo = snapshotVersionMemo.get(db);
   if (memo && memo.raw === raw) return memo.version;
@@ -129,11 +141,7 @@ export function readRoutingSnapshotVersion(db) {
 
 /** /api/errors 的区间上限：nginx 聚合按小时存，超过 31 天分桶过密且多半没人看 */
 const MAX_ERROR_RANGE_MS = 31 * DAY_MS;
-
-const TREND_BUCKET_SQL = {
-  day: "strftime('%Y-%m-%d', t_ms / 1000, 'unixepoch', '+8 hours')",
-  hour: "strftime('%Y-%m-%d %H:00', t_ms / 1000, 'unixepoch', '+8 hours')",
-};
+const HOUR_MS = 3_600_000;
 
 const ROW_COLUMNS = [
   't_ms',
@@ -171,66 +179,6 @@ const REQUIRED_SOURCE_COLUMNS = {
   ],
   error_logs: ['t_ms'],
 };
-
-/**
- * 区间内延迟分位数（p50/p95）改为 SQL 侧计算：先按 latency_ms 排序（窗口函数），
- * 只保留 (cnt-1)*p 两侧的至多两行，再按原 JS percentile() 的 R-7 线性插值补齐：
- *   v = lo + (hi - lo) * ((cnt-1)*p - floor((cnt-1)*p))
- * 取整用 CAST(FLOOR(v * 10 + 0.5) AS INTEGER) / 10.0，与 Math.round(v*10)/10 等价。
- * 空集返回 null；单样本原样返回（不取整），均与改造前的实现一致。
- *
- * 改造前 overview()/channels() 会把区间内全部 latency_ms 拉进 Node 再排序（7 天约 5 万行）。
- * partitionBy 用于渠道维度：每个渠道单独排序计数。
- */
-function latencyPercentileSql({ partitionBy = null, keyAlias = null } = {}) {
-  const keyColumn = partitionBy ? (keyAlias ?? partitionBy) : '';
-  // ranked 直接读 logs，必须用原表达式；后续 CTE 只引用别名
-  const rankedKey = partitionBy
-    ? (keyAlias ? `${partitionBy} AS ${keyAlias}` : partitionBy)
-    : '';
-  const partition = partitionBy ? `PARTITION BY ${partitionBy} ` : '';
-  const groupColumn = partitionBy ? `${keyColumn}, ` : '';
-  const groupBy = partitionBy ? `\n       GROUP BY ${keyColumn}` : '';
-  const orderBy = partitionBy ? `\n      ORDER BY ${keyColumn}` : '';
-  return `
-    WITH ranked AS (
-      SELECT ${rankedKey ? `${rankedKey}, ` : ''}latency_ms,
-             ROW_NUMBER() OVER (${partition}ORDER BY latency_ms) - 1 AS rn,
-             COUNT(*) OVER (${partition}) AS cnt
-        FROM logs
-       WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ? AND latency_ms IS NOT NULL
-    ),
-    bounds AS (
-      SELECT ${groupColumn}cnt, rn, latency_ms,
-             CAST((cnt - 1) * 0.5 AS INTEGER) AS i50,
-             CAST((cnt - 1) * 0.95 AS INTEGER) AS i95
-        FROM ranked
-    ),
-    picked AS (
-      SELECT ${groupColumn}MAX(cnt) AS cnt,
-             MAX(CASE WHEN rn = i50 THEN latency_ms END) AS lo50,
-             MAX(CASE WHEN rn = i50 + 1 THEN latency_ms END) AS hi50,
-             MAX(CASE WHEN rn = i95 THEN latency_ms END) AS lo95,
-             MAX(CASE WHEN rn = i95 + 1 THEN latency_ms END) AS hi95,
-             MAX(i50) AS i50,
-             MAX(i95) AS i95
-        FROM bounds
-       WHERE rn IN (i50, i50 + 1, i95, i95 + 1)${groupBy}
-    )
-    SELECT ${groupColumn}cnt,
-           CASE WHEN cnt IS NULL OR cnt = 0 THEN NULL
-                WHEN hi50 IS NULL THEN lo50
-                ELSE CAST(FLOOR((lo50 + (hi50 - lo50) * ((cnt - 1) * 0.5 - i50)) * 10 + 0.5) AS INTEGER) / 10.0
-           END AS p50,
-           CASE WHEN cnt IS NULL OR cnt = 0 THEN NULL
-                WHEN hi95 IS NULL THEN lo95
-                ELSE CAST(FLOOR((lo95 + (hi95 - lo95) * ((cnt - 1) * 0.95 - i95)) * 10 + 0.5) AS INTEGER) / 10.0
-           END AS p95
-      FROM picked${orderBy}`;
-}
-
-const OVERVIEW_LATENCY_SQL = latencyPercentileSql();
-const CHANNEL_LATENCY_SQL = latencyPercentileSql({ partitionBy: 'channel_id' });
 
 const UNNAMED_MODEL = '(未标记)';
 
@@ -320,7 +268,8 @@ function intParam(searchParams, name, fallback, { min = 1, max = null, clamp = f
 function tableColumns(db, table) {
   if (!Object.hasOwn(REQUIRED_SOURCE_COLUMNS, table)) return null;
   try {
-    return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    return cols.length > 0 ? new Set(cols) : null;
   } catch {
     return null;
   }
@@ -670,8 +619,10 @@ export function createApi({
   dashboard,
   config,
   siteName,
+  siteDisplayName = null,
   sourceLabel,
   getHealthSettings = () => SHARED_DEFAULTS.health,
+  getServiceHealthInput = null,
   now = Date.now,
   siteBaseUrl = null,
 }) {
@@ -679,38 +630,68 @@ export function createApi({
     Object.keys(REQUIRED_SOURCE_COLUMNS).map((t) => [t, tableColumns(source, t)]),
   );
 
-  /**
-   * 每次外层 API 调用只读一次快照并复用；显式配置永远优先，自动匹配只派生有效归属。
-   * 快照缺失/空 → 只有显式归属；损坏由 readRoutingSnapshot 返回 error（不静默），
-   * 关闭的库仍然抛出。
-   */
-  function loadAssociations() {
+  let assocCache = null;
+  function getRoutingContext() {
+    const version = readRoutingSnapshotVersion(dashboard);
+    if (assocCache && assocCache.version === version) return assocCache.value;
     const snapshot = readRoutingSnapshot(dashboard);
-    const channels = Array.isArray(snapshot.payload?.channels) ? snapshot.payload.channels : [];
-    return buildChannelAssociations({ accounts: config.accounts ?? [], channels });
+    const snapshotChannels = Array.isArray(snapshot.payload?.channels) ? snapshot.payload.channels : [];
+    const associations = buildChannelAssociations({
+      accounts: config?.accounts ?? [],
+      channels: snapshotChannels,
+    });
+    const channelById = new Map();
+    for (const ch of snapshotChannels) {
+      const cid = Number(ch?.id);
+      if (Number.isInteger(cid)) channelById.set(cid, ch);
+    }
+    const accountOriginById = new Map();
+    for (const acc of associations.accounts) {
+      accountOriginById.set(String(acc?.id ?? ''), safeOrigin(acc?.base_url));
+    }
+    const value = {
+      snapshot,
+      snapshotChannels,
+      associations,
+      channelById,
+      accountOriginById,
+    };
+    assocCache = { version, value };
+    return value;
   }
 
-  /** 快照身份：用于 API 缓存 key；raw payload/错误变化即失效，不做 JSON 解析 */
+  /**
+   * 每次外层 API 调用复用快照版本内缓存的派生归属。
+   */
+  function loadAssociations() {
+    return getRoutingContext().associations;
+  }
+
+  /** 快照身份：用于 API 缓存 key；轻量 metadata/长度/错误变化即失效 */
   function cacheVersion() {
     return readRoutingSnapshotVersion(dashboard);
   }
-  // 老库可能没有 group_name（不在 REQUIRED_SOURCE_COLUMNS 里）：整段归入未分组
+  // 老库可能没有 group_name / user_name（不在 REQUIRED_SOURCE_COLUMNS 里）
   const hasGroupName = Boolean(columns.logs?.has('group_name'));
-  const GROUP_KEY_SQL = hasGroupName ? "COALESCE(group_name, '')" : "''";
-  const GROUP_LATENCY_SQL = hasGroupName
-    ? latencyPercentileSql({ partitionBy: "COALESCE(group_name, '')", keyAlias: 'group_key' })
-    : null;
-  // user_name 同样不在 REQUIRED_SOURCE_COLUMNS 里：缺列时整段归入未命名用户
-  const USER_KEY_SQL = columns.logs?.has('user_name') ? "COALESCE(user_name, '')" : "''";
+  const hasUserName = Boolean(columns.logs?.has('user_name'));
 
-  function sourceMaxT() {
+  function rollupState() {
+    return readRollupState(source);
+  }
+
+  function sourceMaxT(state = null) {
+    const s = state ?? rollupState();
+    if (s.ready) return s.meta.maxTBillable;
     // 只取本站计费日志的终点：最新的充值/系统日志不该把默认范围往前推
     const row = source.prepare('SELECT MAX(t_ms) AS max_t FROM logs WHERE log_type = 2').get();
     return row && typeof row.max_t === 'number' ? row.max_t : null;
   }
 
-  function resolveRange(searchParams) {
-    return parseRange(searchParams, sourceMaxT());
+  function resolveRange(searchParams, state = null) {
+    const fromRaw = searchParams.get('from');
+    const toRaw = searchParams.get('to');
+    const maxT = fromRaw === null && toRaw === null ? sourceMaxT(state) : null;
+    return parseRange(searchParams, maxT);
   }
 
   function schemaOkay() {
@@ -744,7 +725,13 @@ export function createApi({
   }
 
   /** 明细里最早一条的北京日界；没有明细时返回 null（归档可覆盖整段区间） */
-  function detailFloorMs() {
+  function detailFloorMs(state = null) {
+    const s = state ?? rollupState();
+    if (s.ready) {
+      return typeof s.meta.minT === 'number' && Number.isFinite(s.meta.minT)
+        ? beijingDayStart(s.meta.minT)
+        : null;
+    }
     const row = source.prepare('SELECT MIN(t_ms) AS min_t FROM logs').get();
     return typeof row?.min_t === 'number' && Number.isFinite(row.min_t)
       ? beijingDayStart(row.min_t)
@@ -756,13 +743,13 @@ export function createApi({
    * 归档只有日粒度，边界日无法折算成小时；宁可少算也不与明细重复计数。
    * 没有可用归档时返回 null。
    */
-  function archiveDays(range) {
+  function archiveDays(range, state = null) {
     if (!archiveTableExists()) return null;
     const fromStart = beijingDayStart(range.from);
     const firstStart = range.from === fromStart ? fromStart : fromStart + DAY_MS;
     const toStart = beijingDayStart(range.to);
     let lastStart = range.to >= toStart + DAY_MS - 1 ? toStart : toStart - DAY_MS;
-    const floor = detailFloorMs();
+    const floor = detailFloorMs(state);
     if (floor !== null) lastStart = Math.min(lastStart, floor - DAY_MS);
     if (firstStart > lastStart) return null;
 
@@ -790,8 +777,8 @@ export function createApi({
   }
 
   /** 归档区间的标量汇总（overview / upstreams 用） */
-  function archiveTotals(range) {
-    const span = archiveDays(range);
+  function archiveTotals(range, state = null) {
+    const span = archiveDays(range, state);
     if (!span) return null;
     const row = dashboard.prepare(
       `SELECT COALESCE(SUM(requests), 0) AS requests,
@@ -813,8 +800,8 @@ export function createApi({
   }
 
   /** 归档区间的按日汇总（trend / profit 的 day 粒度用） */
-  function archiveByDay(range, { withChannel = false } = {}) {
-    const span = archiveDays(range);
+  function archiveByDay(range, { withChannel = false, state = null } = {}) {
+    const span = archiveDays(range, state);
     if (!span) return null;
     const rows = withChannel
       ? dashboard.prepare(
@@ -841,8 +828,8 @@ export function createApi({
   }
 
   /** 归档区间的按渠道汇总（channels 用） */
-  function archiveByChannel(range) {
-    const span = archiveDays(range);
+  function archiveByChannel(range, state = null) {
+    const span = archiveDays(range, state);
     if (!span) return null;
     const rows = dashboard.prepare(
       `SELECT channel_id,
@@ -874,7 +861,19 @@ export function createApi({
     return Number(row?.revenue ?? 0);
   }
 
-  function meta() {
+  function meta(state = null) {
+    const s = state ?? rollupState();
+    if (s.ready) {
+      return {
+        site: siteName,
+        source: sourceLabel,
+        min_t: s.meta.minT,
+        max_t: s.meta.maxT,
+        rows: s.meta.count,
+        currency: config.currency,
+        quota_per_unit: config.quota_per_unit,
+      };
+    }
     const row = source.prepare(
       'SELECT COUNT(*) AS rows, MIN(t_ms) AS min_t, MAX(t_ms) AS max_t FROM logs',
     ).get();
@@ -901,14 +900,15 @@ export function createApi({
     return (row?.revenue ?? 0) + archiveChannelCost(channels, range);
   }
 
-  function buildAccounts(range, associations) {
+  function buildAccounts(range, associations, { state = null, preloadedRevenue = null } = {}) {
+    const rollup = state ?? rollupState();
     const completeDay = isWholeDayRange(range.from, range.to);
-    const now = Date.now();
+    const nowMs = now();
     // 边界口径与盈利面板一致：期初/期末必须是贴着边界的快照（±5 分钟）。
     // 用 26 小时容差会把前一天的余额当成本期期初，等于把两天的消费算进一天，
     // 成本偏大甚至为负；宁可返回 null，由前端显示「待接快照」。
     // 唯一例外是区间终点就在此刻：此时期末只能取不晚于终点的最近一条（最多 90 分钟）。
-    const liveEnd = Math.abs(now - range.to) <= SNAPSHOT_BOUNDARY_TOLERANCE_MS;
+    const liveEnd = Math.abs(nowMs - range.to) <= SNAPSHOT_BOUNDARY_TOLERANCE_MS;
     const snapshotStmt = dashboard.prepare(
       `SELECT t_ms, balance, currency, raw_balance, raw_unit, total_recharged
          FROM balance_snapshot
@@ -929,28 +929,23 @@ export function createApi({
         fresh: true,
       };
     };
-    const todayStart = beijingDayStart(now);
-    const today = dayKey(now);
+    const todayStart = beijingDayStart(nowMs);
+    const today = dayKey(nowMs);
     const rangeFromDay = dayKey(range.from);
     const rangeToDay = dayKey(range.to);
     const lastCollect = readLastRun(dashboard, 'collect-spend');
 
     // 一次按 channel_id 汇总区间售出（明细 + 归档），避免按账户逐个查库（N+1）
-    const revenueByChannel = new Map();
+    const revenueByChannel = preloadedRevenue ? new Map(preloadedRevenue) : new Map();
     const hasAnyChannel = associations.accounts.some((a) => Array.isArray(a.channels) && a.channels.length > 0);
     if (hasAnyChannel) {
-      const detailRows = source.prepare(
-        `SELECT channel_id, COALESCE(SUM(cost), 0) AS revenue
-           FROM logs
-          WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-          GROUP BY channel_id`,
-      ).all(range.from, range.to);
-      for (const r of detailRows) {
-        if (r.channel_id == null) continue;
-        const id = Number(r.channel_id);
-        revenueByChannel.set(id, (revenueByChannel.get(id) ?? 0) + Number(r.revenue ?? 0));
+      if (!preloadedRevenue) {
+        const detailMap = queryChannelRevenueMap(source, range, rollup.ready);
+        for (const [id, rev] of detailMap) {
+          revenueByChannel.set(id, (revenueByChannel.get(id) ?? 0) + rev);
+        }
       }
-      const archive = archiveByChannel(range);
+      const archive = archiveByChannel(range, rollup);
       for (const r of archive?.rows ?? []) {
         if (r.channel_id == null) continue;
         const id = Number(r.channel_id);
@@ -1118,31 +1113,21 @@ export function createApi({
     });
   }
 
-  function overview(searchParams) {
-    const range = resolveRange(searchParams);
-    const agg = source.prepare(
-      `SELECT COUNT(*) AS requests,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(quota_raw), 0) AS quota,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(input_uncached), 0) AS input_uncached,
-              COALESCE(SUM(cache_read), 0) AS cache_read,
-              COALESCE(SUM(cache_write), 0) AS cache_write,
-              COALESCE(SUM(output), 0) AS output
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?`,
-    ).get(range.from, range.to);
+  function overview(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const agg = queryOverviewMetrics(source, range, state.ready);
 
-    const latency = source.prepare(OVERVIEW_LATENCY_SQL).get(range.from, range.to);
-
-    const archive = archiveTotals(range);
+    const archive = archiveTotals(range, state);
     const cacheDenominator = (agg.cache_read ?? 0) + (agg.input_uncached ?? 0);
     const inputTotal = (agg.input_total ?? 0) + (archive?.input_total ?? 0);
     const output = (agg.output ?? 0) + (archive?.output ?? 0);
     const revenue = round6((agg.revenue ?? 0) + (archive?.cost ?? 0));
+    const associations = ctx?.associations ?? loadAssociations();
+    const accounts = ctx?.accounts ?? buildAccounts(range, associations, { state });
     // KPI 只统计真正参与成本核算的账户：停用账户和没有上游账户的（external）
     // 永远不可能有余额，放进去会把 margin_status 拉成 unavailable。
-    const costAccounts = buildAccounts(range, loadAssociations()).filter((a) => a.enabled && !a.external);
+    const costAccounts = accounts.filter((a) => a.enabled && !a.external);
     const upstream = upstreamSummary(costAccounts, revenue);
 
     return {
@@ -1161,11 +1146,7 @@ export function createApi({
         output,
       },
       cache_rate: cacheDenominator > 0 ? round6((agg.cache_read ?? 0) / cacheDenominator) : null,
-      latency: {
-        p50: latency?.p50 ?? null,
-        p95: latency?.p95 ?? null,
-        count: latency?.cnt ?? 0,
-      },
+      latency: agg.latency ?? { p50: null, p95: null, count: 0 },
       archive: archiveInfo(archive, [
         'tokens.input_uncached',
         'tokens.cache_read',
@@ -1179,29 +1160,17 @@ export function createApi({
     };
   }
 
-  function trend(searchParams) {
-    const granularity = searchParams.get('granularity') ?? 'day';
-    if (!Object.hasOwn(TREND_BUCKET_SQL, granularity)) {
+  function trend(searchParams, ctx = null) {
+    const granularity = ctx?.granularity ?? (searchParams.get('granularity') ?? 'day');
+    if (granularity !== 'day' && granularity !== 'hour') {
       throw new RangeError('granularity 只能是 day 或 hour');
     }
-    const range = resolveRange(searchParams);
-    const rows = source.prepare(
-      `SELECT ${TREND_BUCKET_SQL[granularity]} AS bucket,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(quota_raw), 0) AS quota,
-              COUNT(*) AS requests,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output,
-              COALESCE(SUM(cache_read), 0) AS cache_read,
-              COALESCE(SUM(input_uncached), 0) AS input_uncached
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY bucket
-        ORDER BY bucket`,
-    ).all(range.from, range.to);
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const rows = queryTrendRows(source, range, granularity, state.ready);
 
     // 归档只有日粒度：day 桶直接并入 logs_daily 的日汇总，hour 桶保持只覆盖明细窗口
-    const archive = granularity === 'day' ? archiveByDay(range) : null;
+    const archive = granularity === 'day' ? archiveByDay(range, { state }) : null;
     const byBucket = new Map(
       rows.map((r) => {
         const cacheRead = r.cache_read ?? 0;
@@ -1249,13 +1218,14 @@ export function createApi({
     };
   }
 
-  function profit(searchParams) {
-    const granularity = searchParams.get('granularity') ?? 'day';
-    if (!Object.hasOwn(TREND_BUCKET_SQL, granularity)) {
+  function profit(searchParams, ctx = null) {
+    const granularity = ctx?.granularity ?? (searchParams.get('granularity') ?? 'day');
+    if (granularity !== 'day' && granularity !== 'hour') {
       throw new RangeError('granularity 只能是 day 或 hour');
     }
-    const range = resolveRange(searchParams);
-    const associations = loadAssociations();
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const associations = ctx?.associations ?? loadAssociations();
     const accounts = associations.accounts
       .map((a) => ({
         id: a.id,
@@ -1266,19 +1236,11 @@ export function createApi({
         enabled: a.enabled !== false,
       }));
 
-    const revenueRows = source.prepare(
-      `SELECT ${TREND_BUCKET_SQL[granularity]} AS bucket,
-              channel_id,
-              MAX(channel_name) AS channel_name,
-              COALESCE(SUM(cost), 0) AS revenue
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY bucket, channel_id`,
-    ).all(range.from, range.to);
+    const revenueRows = queryProfitRevenueRows(source, range, granularity, state.ready);
 
     // 售出按日归档：day 粒度把归档日并入对应渠道/账户的日桶，hour 粒度不变
-    const archive = granularity === 'day' ? archiveByDay(range, { withChannel: true }) : null;
-    const channelStates = readChannelStates(dashboard);
+    const archive = granularity === 'day' ? archiveByDay(range, { withChannel: true, state }) : null;
+    const channelStates = ctx?.channelStates !== undefined ? ctx.channelStates : readChannelStates(dashboard);
     const currentName = (channelId, fallback) =>
       channelStates?.get(Number(channelId))?.name || fallback || '';
     const allRevenueRows = (archive ? [...revenueRows, ...archive.rows] : revenueRows)
@@ -1298,52 +1260,34 @@ export function createApi({
     };
   }
 
-  function channels(searchParams) {
-    const range = resolveRange(searchParams);
+  function channels(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
     // channel_state 为空（旧库/首轮采集前）时返回 null：不过滤，保持旧行为
-    const liveIds = readLiveChannelIds(dashboard);
-    const channelStates = readChannelStates(dashboard);
+    const channelStates = ctx?.channelStates !== undefined ? ctx.channelStates : readChannelStates(dashboard);
+    const liveIds = channelStates === null ? null : new Set(
+      [...channelStates.entries()].filter(([, s]) => s.status === 1).map(([id]) => id),
+    );
     const currentName = (channelId, fallback) =>
       channelStates?.get(Number(channelId))?.name || fallback || '';
-    const agg = source.prepare(
-      `SELECT channel_id,
-              MAX(channel_name) AS channel_name,
-              COUNT(*) AS requests,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(quota_raw), 0) AS quota,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output,
-              COALESCE(SUM(cache_read), 0) AS cache_read,
-              COALESCE(SUM(input_uncached), 0) AS input_uncached,
-              COALESCE(SUM(latency_ms), 0) AS latency_sum,
-              MAX(t_ms) AS last_t
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY channel_id
-        ORDER BY revenue DESC, requests DESC, channel_id ASC`,
-    ).all(range.from, range.to);
 
-    const latencyByChannel = new Map();
-    for (const row of source.prepare(CHANNEL_LATENCY_SQL).all(range.from, range.to)) {
-      latencyByChannel.set(String(row.channel_id), row);
-    }
+    const { aggRows, latencyByChannel, topModelByChannel } = queryChannelsAndTopModels(
+      source,
+      range,
+      state.ready,
+      pickTopModels,
+    );
+    const archive = archiveByChannel(range, state);
 
-    // 主力模型：按渠道内各模型售出额取最高，tokens 与渠道口径一致（input_total + output）
-    const topModelByChannel = pickTopModels(source.prepare(
-      `SELECT channel_id AS group_key, model,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY channel_id, model`,
-    ).all(range.from, range.to));
-
-    const associations = loadAssociations();
-    const accountRows = buildAccounts(range, associations);
-    const accountStatus = new Map(accountRows.map((a) => [a.id, a.status]));
+    const associations = ctx?.associations ?? loadAssociations();
     const accountNames = new Map(associations.accounts.map((a) => [a.id, a.name]));
     const enabledIds = new Set(associations.accounts.filter((a) => a.enabled).map((a) => a.id));
+    const needsAccountStatus = [...aggRows, ...(archive?.rows ?? [])].some((r) => {
+      const owners = associations.owners.get(r.channel_id) ?? [];
+      return owners.length === 1 && enabledIds.has(owners[0]);
+    });
+    const accountRows = ctx?.accounts ?? (needsAccountStatus ? buildAccounts(range, associations, { state }) : []);
+    const accountStatus = new Map(accountRows.map((a) => [a.id, a.status]));
 
     const channelMeta = (channelId) => {
       const accountIds = associations.owners.get(channelId) ?? [];
@@ -1359,7 +1303,7 @@ export function createApi({
       };
     };
 
-    const rows = agg.map((r) => {
+    const rows = aggRows.map((r) => {
       const key = String(r.channel_id);
       const latency = latencyByChannel.get(key);
       return {
@@ -1386,7 +1330,6 @@ export function createApi({
 
     // 归档按渠道并入同一 channel_id：售出/请求/额度/Token 可加，
     // 分位数与缓存率只有明细有，整段只剩归档的渠道标 archive_only
-    const archive = archiveByChannel(range);
     const byChannel = new Map(rows.map((r) => [String(r.channel_id), r]));
     for (const r of archive?.rows ?? []) {
       const key = String(r.channel_id);
@@ -1436,25 +1379,16 @@ export function createApi({
    * 按 group_name 聚合（NULL / 空串统一为 ''）。归档只有渠道维度：
    * 先按明细窗口建立 channel → group 归属，归档渠道沿用；找不到归属的归入未分组。
    */
-  function groups(searchParams) {
-    const range = resolveRange(searchParams);
-    const agg = source.prepare(
-      `SELECT ${GROUP_KEY_SQL} AS group_name,
-              channel_id,
-              MAX(channel_name) AS channel_name,
-              COUNT(*) AS requests,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(quota_raw), 0) AS quota,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output,
-              COALESCE(SUM(cache_read), 0) AS cache_read,
-              COALESCE(SUM(input_uncached), 0) AS input_uncached,
-              COALESCE(SUM(latency_ms), 0) AS latency_sum,
-              MAX(t_ms) AS last_t
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY ${GROUP_KEY_SQL}, channel_id`,
-    ).all(range.from, range.to);
+  function groups(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const { aggRows: agg, latencyByGroup, topByGroup } = queryGroupsAndTopModels(
+      source,
+      range,
+      hasGroupName,
+      state.ready,
+      pickTopModels,
+    );
 
     const groupOfChannel = new Map();
     const byGroup = new Map();
@@ -1509,7 +1443,7 @@ export function createApi({
     }
 
     // 归档没有 group_name，也没有分位/缓存/TPS/模型维度
-    const archive = archiveByChannel(range);
+    const archive = archiveByChannel(range, state);
     for (const r of archive?.rows ?? []) {
       const known = r.channel_id != null ? groupOfChannel.get(String(r.channel_id)) : undefined;
       const group = ensureGroup(known ?? '');
@@ -1519,27 +1453,6 @@ export function createApi({
       group.requests += Number(r.requests ?? 0);
       addChannel(group, r.channel_id, r.channel_name, r.revenue);
     }
-
-    const latencyByGroup = new Map();
-    if (GROUP_LATENCY_SQL) {
-      for (const row of source.prepare(GROUP_LATENCY_SQL).all(range.from, range.to)) {
-        latencyByGroup.set(String(row.group_key ?? ''), row);
-      }
-    } else {
-      // 没有 group_name 列时整表就是一个未分组
-      const row = source.prepare(OVERVIEW_LATENCY_SQL).get(range.from, range.to);
-      latencyByGroup.set('', { ...row, group_key: '' });
-    }
-
-    const topByGroup = pickTopModels(source.prepare(
-      `SELECT ${GROUP_KEY_SQL} AS group_key, model,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY ${GROUP_KEY_SQL}, model`,
-    ).all(range.from, range.to));
 
     const rows = [...byGroup.values()].map((g) => {
       const latency = latencyByGroup.get(g.group_name);
@@ -1575,18 +1488,10 @@ export function createApi({
    * 归档 logs_daily 只有渠道维度、没有 user 维度，金额无法归属到用户：
    * 不并入归档，archive 固定不可用，避免用户合计与站点总额出现无法解释的差额。
    */
-  function users(searchParams) {
-    const range = resolveRange(searchParams);
-    const agg = source.prepare(
-      `SELECT ${USER_KEY_SQL} AS user_name,
-              COUNT(*) AS requests,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY ${USER_KEY_SQL}`,
-    ).all(range.from, range.to);
+  function users(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const agg = queryUserRows(source, range, hasUserName, state.ready);
 
     const rows = agg.map((r) => ({
       user_name: r.user_name ?? '',
@@ -1616,20 +1521,11 @@ export function createApi({
    * 没有 model 维度，金额无法按模型归属：不并入归档，archive 固定不可用。
    * 上游账户由渠道反查配置得到：一个模型可跨多个渠道，渠道已删（无归属）忽略。
    */
-  function models(searchParams) {
-    const range = resolveRange(searchParams);
-    const associations = loadAssociations();
-    const agg = source.prepare(
-      `SELECT model,
-              channel_id,
-              COUNT(*) AS requests,
-              COALESCE(SUM(cost), 0) AS revenue,
-              COALESCE(SUM(input_total), 0) AS input_total,
-              COALESCE(SUM(output), 0) AS output
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY model, channel_id`,
-    ).all(range.from, range.to);
+  function models(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const associations = ctx?.associations ?? loadAssociations();
+    const agg = queryModelChannelRows(source, range, state.ready);
 
     const byModel = new Map();
     for (const r of agg) {
@@ -1687,18 +1583,19 @@ export function createApi({
     };
   }
 
-  // 7 日主力分组仅随自然日或最新计费日志时间戳变化；按 (avgFrom, max_t) 缓存，避免切换窗口反复扫 7 天索引
+  // 7 日主力分组仅随自然日或最新计费日志时间戳变化；按 (avgFrom, max_t) 缓存，避免切换窗口反复扫
   let topGroupMemo = null;
 
   /**
    * 财务视角：每个上游账户的最新余额、区间成本/充值、最近 7 天日均与续航。
    * 只统计启用且非 external 的账户；停用/无上游账户既没有余额也不该参与续航。
    */
-  function capital(searchParams) {
-    const range = resolveRange(searchParams);
-    const now = Date.now();
-    const associations = loadAssociations();
-    const channelStates = readChannelStates(dashboard);
+  function capital(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const nowMs = ctx?.nowMs ?? now();
+    const associations = ctx?.associations ?? loadAssociations();
+    const channelStates = ctx?.channelStates !== undefined ? ctx.channelStates : readChannelStates(dashboard);
     const countsById = new Map();
     const eligible = associations.accounts
       .filter((a) => a.enabled !== false && a.kind !== 'external')
@@ -1711,11 +1608,12 @@ export function createApi({
         countsById.set(a.id, counts);
         return true;
       });
-    const ledgerById = new Map(buildAccounts(range, associations).map((a) => [a.id, a]));
+    const ledgerAccounts = ctx?.accounts ?? buildAccounts(range, associations, { state });
+    const ledgerById = new Map(ledgerAccounts.map((a) => [a.id, a]));
 
     // 日均固定看最近 7 个北京自然日（含当天），与 /api/profit 同一账本函数按日桶算；
     // 区间合计（cost_range）仍按请求的 from/to 给值，两者互不影响。
-    const avgFrom = beijingDayStart(now) - 6 * DAY_MS;
+    const avgFrom = beijingDayStart(nowMs) - 6 * DAY_MS;
     const accountList = eligible.map((a) => ({
       id: a.id,
       name: a.name,
@@ -1725,7 +1623,7 @@ export function createApi({
     }));
     const costByAccount = ledgerSeries(accountList, {
       from: avgFrom,
-      to: now,
+      to: nowMs,
       granularity: 'day',
     }).series.cost_by_site;
     // 请求区间内的日桶成本：账本口径（consumption）取不到时的退路
@@ -1736,33 +1634,14 @@ export function createApi({
     }).series.cost_by_site;
 
     // 每个上游账户最主要的分组（按最近 7 天售出额），用于「最短续航」标注到组；
-    // 一次按 (channel_id, group_name) 扫描汇总，并按 (avgFrom, max_t) 缓存。
+    // 走 agg_hourly 汇总并按 (avgFrom, max_t) 缓存。
     let groupRevByChannel = new Map();
     if (hasGroupName && eligible.some((a) => Array.isArray(a.channels) && a.channels.length > 0)) {
-      const memoKey = `${avgFrom}:${sourceMaxT() ?? ''}`;
+      const memoKey = `${avgFrom}:${sourceMaxT(state) ?? ''}`;
       if (topGroupMemo && topGroupMemo.key === memoKey) {
         groupRevByChannel = topGroupMemo.map;
       } else {
-        const groupRows = source
-          .prepare(
-            `SELECT channel_id,
-                    COALESCE(NULLIF(group_name, ''), '(未分组)') AS g,
-                    SUM(cost) AS rev
-               FROM logs
-              WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-              GROUP BY channel_id, g`,
-          )
-          .all(avgFrom, now);
-        for (const row of groupRows) {
-          if (row.channel_id == null) continue;
-          const chId = Number(row.channel_id);
-          let list = groupRevByChannel.get(chId);
-          if (!list) {
-            list = [];
-            groupRevByChannel.set(chId, list);
-          }
-          list.push({ g: row.g, rev: Number(row.rev ?? 0) });
-        }
+        groupRevByChannel = queryTopGroupByChannel(source, avgFrom, nowMs, state.ready);
         topGroupMemo = { key: memoKey, map: groupRevByChannel };
       }
     }
@@ -1791,17 +1670,22 @@ export function createApi({
 
     const rows = eligible.map((a) => {
       const ledger = ledgerById.get(a.id) ?? null;
-      const latest = readLatestSnapshot(dashboard, a.id);
-      const balance = latest
-        && typeof latest.balance === 'number' && Number.isFinite(latest.balance)
-        ? latest.balance
+      const cachedBalance = ledger?.last_sync_balance?.balance;
+      let balance = typeof cachedBalance === 'number' && Number.isFinite(cachedBalance)
+        ? cachedBalance
         : null;
+      if (balance === null && ledger === null) {
+        const latest = readLatestSnapshot(dashboard, a.id);
+        balance = latest && typeof latest.balance === 'number' && Number.isFinite(latest.balance)
+          ? latest.balance
+          : null;
+      }
       const creditsRange = ledger ? ledger.credits : null;
 
       const dailyCosts = costByAccount[a.id] ?? [];
       // 只有区间终点落在当天日中时，最后一个桶才是未走完的当天（profitBuckets
       // 在整点边界上不生成零宽空桶）；它之前的「完整日」才能证明账本有数据。
-      const liveBucket = dailyCosts.length === 7 && now < avgFrom + 7 * DAY_MS;
+      const liveBucket = dailyCosts.length === 7 && nowMs < avgFrom + 7 * DAY_MS;
       const countedDays = liveBucket ? dailyCosts.slice(0, -1) : dailyCosts;
       const hasCost = countedDays.some((v) => typeof v === 'number');
       // 区间成本优先用账本口径；账本要求区间首尾都有边界快照，长窗口期初必然缺失，
@@ -1857,22 +1741,24 @@ export function createApi({
       total.accounts_counted = counted.length;
     }
 
-    return { accounts: rows, total, range, generated_at: now };
+    return { accounts: rows, total, range, generated_at: nowMs };
   }
 
-  function upstreams(searchParams) {
-    const range = resolveRange(searchParams);
-    const channelStates = readChannelStates(dashboard);
-    const accounts = buildAccounts(range, loadAssociations());
+  function upstreams(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const channelStates = ctx?.channelStates !== undefined ? ctx.channelStates : readChannelStates(dashboard);
+    const rawAccounts = ctx?.accounts ?? buildAccounts(range, ctx?.associations ?? loadAssociations(), { state });
     // 不排除 0 live 的账户（前端自己标）；channel_state 为空时保持旧响应
-    if (channelStates !== null) {
-      for (const account of accounts) {
-        Object.assign(account, channelCounts(account, channelStates));
-      }
-    }
+    const accounts = channelStates === null
+      ? rawAccounts
+      : rawAccounts.map((account) => ({
+          ...account,
+          ...channelCounts(account, channelStates),
+        }));
     return {
       accounts,
-      archive: archiveInfo(archiveTotals(range)),
+      archive: archiveInfo(archiveTotals(range, state)),
     };
   }
 
@@ -1903,10 +1789,20 @@ export function createApi({
     }
   }
 
-  function quality() {
-    const sourceAgg = source.prepare(
-      'SELECT COUNT(*) AS rows, MAX(t_ms) AS last_t FROM logs',
-    ).get();
+  function quality(ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    let sourceRows;
+    let sourceLastT;
+    if (state.ready) {
+      sourceRows = state.meta.count;
+      sourceLastT = state.meta.maxT;
+    } else {
+      const sourceAgg = source.prepare(
+        'SELECT COUNT(*) AS rows, MAX(t_ms) AS last_t FROM logs',
+      ).get();
+      sourceRows = sourceAgg?.rows ?? 0;
+      sourceLastT = sourceAgg?.last_t ?? null;
+    }
     const errorRows = columns.error_logs
       ? source.prepare('SELECT COUNT(*) AS n FROM error_logs').get()?.n ?? 0
       : null;
@@ -1920,10 +1816,10 @@ export function createApi({
     const lastCollect = readLastRun(dashboard, 'collect-spend');
     const threshold = config.upstream?.job_stale_ms ?? 30 * 60 * 1000;
     const lastAt = lastCollect ? lastCollect.finished_at ?? lastCollect.started_at : null;
-    const age = typeof lastAt === 'number' ? Math.max(0, Date.now() - lastAt) : null;
+    const age = typeof lastAt === 'number' ? Math.max(0, now() - lastAt) : null;
     return {
-      source_last_t: sourceAgg?.last_t ?? null,
-      source_rows: sourceAgg?.rows ?? 0,
+      source_last_t: sourceLastT,
+      source_rows: sourceRows,
       error_rows: errorRows,
       job_runs: jobs,
       collect_errors: collectErrors(),
@@ -1945,7 +1841,7 @@ export function createApi({
         never_run: lastAt === null,
       },
       schema_ok: schemaOkay(),
-      checked_at: Date.now(),
+      checked_at: now(),
     };
   }
 
@@ -2090,16 +1986,16 @@ export function createApi({
    * 错误率 < 2% → warn；否则 fail。
    * channel_state 有数据时只保留启用（status=1）的渠道；level=group 只保留含启用渠道的分组。
    */
-  function status(searchParams) {
-    const range = resolveRange(searchParams);
-    const level = searchParams.get('level') ?? 'channel';
+  function status(searchParams, ctx = null) {
+    const state = ctx?.state ?? rollupState();
+    const range = ctx?.range ?? resolveRange(searchParams, state);
+    const level = ctx?.level ?? (searchParams.get('level') ?? 'channel');
     if (level !== 'channel' && level !== 'group') {
       throw new RangeError('level 只能是 channel 或 group');
     }
     const isChannel = level === 'channel';
-    const keySql = isChannel ? 'COALESCE(channel_id, 0)' : GROUP_KEY_SQL;
 
-    const requestedBucket = searchParams.get('bucket');
+    const requestedBucket = ctx?.bucket ?? searchParams.get('bucket');
     let bucket;
     if (requestedBucket === null || requestedBucket === '') {
       // 24 小时的 15m 序列是 96 个点，再长的区间退回整点桶
@@ -2115,16 +2011,24 @@ export function createApi({
     const bucketIndex = new Map(buckets.map((b, i) => [b.t_ms, i]));
 
     // channel_state 为空（旧库/首轮采集前）返回 null：不过滤，保持旧行为
-    const liveIds = readLiveChannelIds(dashboard);
+    const channelStates = ctx?.channelStates !== undefined ? ctx.channelStates : readChannelStates(dashboard);
+    const liveIds = channelStates === null ? null : new Set(
+      [...channelStates.entries()].filter(([, s]) => s.status === 1).map(([id]) => id),
+    );
+    const { requestRows, livePairs } = queryStatusRequests(
+      source,
+      range,
+      {
+        isChannel,
+        bucketStep,
+        hasGroupName,
+        needsLiveGroups: liveIds !== null && !isChannel,
+      },
+      state.ready,
+    );
     const liveGroupKeys = new Set();
     if (liveIds !== null && !isChannel) {
-      // 分组没有独立状态：区间内出现过启用渠道即视为该分组存活
-      const groupMaps = source.prepare(
-        `SELECT DISTINCT COALESCE(channel_id, 0) AS channel_id, ${GROUP_KEY_SQL} AS key
-           FROM logs
-          WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?`,
-      ).all(range.from, range.to);
-      for (const row of groupMaps) {
+      for (const row of livePairs) {
         if (liveIds.has(Number(row.channel_id))) liveGroupKeys.add(String(row.key));
       }
       if (upstreamErrorTableExists()) {
@@ -2169,17 +2073,6 @@ export function createApi({
       if (!component.name && name) component.name = String(name);
       return component;
     };
-
-    // 请求（成功消费）：站点库按「桶起点 × 渠道/分组」计数
-    const requestRows = source.prepare(
-      `SELECT ${bucketExpr} AS bucket_ms,
-              ${keySql} AS key,
-              ${isChannel ? 'MAX(channel_name)' : 'NULL'} AS name,
-              COUNT(*) AS requests
-         FROM logs
-        WHERE ${LOCAL_FILTER} AND t_ms BETWEEN ? AND ?
-        GROUP BY bucket_ms, key`,
-    ).all(range.from, range.to);
 
     for (const row of requestRows) {
       const count = Number(row.requests ?? 0);
@@ -2346,14 +2239,8 @@ export function createApi({
    * abilities 只来自源库 abilities 表，model_mapping 仅作附注。
    */
   function routeGraph() {
-    const snapshot = readRoutingSnapshot(dashboard);
+    const { snapshot, snapshotChannels, associations } = getRoutingContext();
     const payload = snapshot.payload ?? null;
-    const snapshotChannels = Array.isArray(payload?.channels) ? payload.channels : [];
-    // 与其它 API 共用同一套派生：显式优先，自动只补无显式 owner 的渠道
-    const associations = buildChannelAssociations({
-      accounts: config?.accounts ?? [],
-      channels: snapshotChannels,
-    });
     const accounts = associations.accounts.map((account) => {
       const id = String(account?.id ?? '');
       return {
@@ -2493,29 +2380,255 @@ export function createApi({
       if (String(id) !== 'current') return null;
       return safeOrigin(siteBaseUrl);
     }
-    const snapshot = readRoutingSnapshot(dashboard);
-    const snapshotChannels = Array.isArray(snapshot.payload?.channels) ? snapshot.payload.channels : [];
-    const associations = buildChannelAssociations({
-      accounts: config?.accounts ?? [],
-      channels: snapshotChannels,
-    });
-    const accountList = associations.accounts;
+    const { associations, channelById, accountOriginById } = getRoutingContext();
     if (kind === 'account') {
-      const account = accountList.find((item) => String(item?.id) === String(id));
-      return account ? safeOrigin(account?.base_url) : null;
+      return accountOriginById.get(String(id)) ?? null;
     }
     if (kind !== 'channel') return null;
     const channelId = Number(id);
     if (!Number.isInteger(channelId)) return null;
-    const channel = snapshotChannels.find((item) => Number(item?.id) === channelId);
+    const channel = channelById.get(channelId);
     const endpoint = channel ? safeOrigin(channel.base_url) : null;
     if (endpoint) return endpoint;
     // 无入口时才看归属：有效 owner 的网站去重后恰好一个才回退，多归属不猜
     const owners = associations.owners.get(channelId) ?? [];
     const websites = [...new Set(owners
-      .map((ownerId) => safeOrigin(accountList.find((item) => String(item?.id) === ownerId)?.base_url))
+      .map((ownerId) => accountOriginById.get(String(ownerId)))
       .filter(Boolean))];
     return websites.length === 1 ? websites[0] : null;
+  }
+
+  const VALID_VIEW_NAMES = new Set([
+    'overview',
+    'profit',
+    'rank',
+    'models',
+    'channels_detail',
+    'groups_detail',
+    'upstreams',
+    'routes',
+    'quality',
+    'system',
+    'settings',
+  ]);
+
+  function resolveViewRange(searchParams, metaInfo, nowMs) {
+    const fromRaw = searchParams.get('from');
+    const toRaw = searchParams.get('to');
+    const rangeParam = searchParams.get('range');
+    if (fromRaw !== null || toRaw !== null) {
+      if (rangeParam !== null) {
+        throw new RangeError('range 与 from/to 不能同时使用');
+      }
+      const range = parseRange(searchParams, null);
+      const granularity = range.to - range.from <= 36 * HOUR_MS ? 'hour' : 'day';
+      return { rangeType: 'custom', range, granularity };
+    }
+    const rangeType = rangeParam ?? '24h';
+    if (rangeType !== '24h' && rangeType !== '7d' && rangeType !== 'today') {
+      throw new RangeError('range 只能是 24h、7d 或 today');
+    }
+    if (rangeType === 'today') {
+      const minuteEnd = Math.floor(nowMs / 60_000) * 60_000 + 59_999;
+      return {
+        rangeType,
+        range: { from: beijingDayStart(nowMs), to: minuteEnd },
+        granularity: 'hour',
+      };
+    }
+    const maxT = typeof metaInfo.max_t === 'number' && Number.isFinite(metaInfo.max_t)
+      ? metaInfo.max_t
+      : nowMs;
+    if (rangeType === '24h') {
+      const hourStart = Math.floor(maxT / HOUR_MS) * HOUR_MS;
+      return {
+        rangeType,
+        range: { from: hourStart - 23 * HOUR_MS, to: maxT },
+        granularity: 'hour',
+      };
+    }
+    return {
+      rangeType,
+      range: { from: beijingDayStart(maxT) - 6 * DAY_MS, to: maxT },
+      granularity: 'day',
+    };
+  }
+
+  /**
+   * 单视图 BFF 聚合入口（GET /api/view）：一次请求返回指定页面完整数据，
+   * 共享快照派生、channel_state 与账户账本计算，消除前端串行与扇出瀑布。
+   */
+  function view(searchParams) {
+    const name = searchParams.get('name');
+    if (!VALID_VIEW_NAMES.has(name)) {
+      throw new RangeError('未知的看板视图');
+    }
+    const nowMs = now();
+    const state = rollupState();
+    const metaInfo = {
+      ...meta(state),
+      site_name: siteDisplayName ?? siteName,
+      base_url: siteBaseUrl,
+    };
+
+    if (name === 'settings') {
+      return { meta: metaInfo };
+    }
+    if (name === 'routes') {
+      return { meta: metaInfo, routes: routeGraph() };
+    }
+    if (name === 'quality') {
+      const maxTBillable = sourceMaxT(state);
+      const qRange = {
+        from: beijingDayStart(maxTBillable ?? nowMs) - 6 * DAY_MS,
+        to: maxTBillable ?? nowMs,
+      };
+      const associations = loadAssociations();
+      return {
+        meta: metaInfo,
+        quality: quality(state),
+        accounts: buildAccounts(qRange, associations, { state }),
+      };
+    }
+
+    const { rangeType, range, granularity } = resolveViewRange(searchParams, metaInfo, nowMs);
+    const associations = loadAssociations();
+    const channelStates = readChannelStates(dashboard);
+
+    if (name === 'overview') {
+      const channelRevMap = queryChannelRevenueMap(source, range, state.ready);
+      const accounts = buildAccounts(range, associations, { state, preloadedRevenue: channelRevMap });
+      const ov = overview(searchParams, { range, state, associations, accounts });
+      const tr = trend(searchParams, { range, granularity, state });
+      const pr = profit(searchParams, { range, granularity, state, associations, channelStates });
+      const cap = capital(searchParams, { range, state, associations, channelStates, accounts, nowMs });
+      const liveIds = channelStates === null ? null : new Set(
+        [...channelStates.entries()].filter(([, s]) => s.status === 1).map(([id]) => id),
+      );
+      const channel_shares = {
+        rows: (pr.series?.revenue_by_channel ?? [])
+          .filter((ch) => ch.channel_id != null && (liveIds === null || liveIds.has(Number(ch.channel_id))))
+          .map((ch) => ({
+            channel_id: ch.channel_id,
+            channel_name: ch.channel_name || (channelStates?.get(Number(ch.channel_id))?.name ?? ''),
+            revenue: round6(ch.points.reduce((sum, val) => sum + (val ?? 0), 0)) ?? 0,
+          }))
+          .filter((ch) => ch.revenue > 0)
+          .sort((a, b) => b.revenue - a.revenue || a.channel_id - b.channel_id),
+      };
+      return {
+        meta: metaInfo,
+        range,
+        overview: ov,
+        trend: tr,
+        profit: pr,
+        capital: cap,
+        accounts_sync: accounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          last_sync: a.last_sync,
+          status: a.status,
+        })),
+        quality_summary: {
+          collect_errors: collectErrors(),
+        },
+        channel_shares,
+      };
+    }
+
+    if (name === 'profit') {
+      return {
+        meta: metaInfo,
+        range,
+        profit: profit(searchParams, { range, granularity, state, associations, channelStates }),
+      };
+    }
+
+    if (name === 'models') {
+      return {
+        meta: metaInfo,
+        range,
+        models: models(searchParams, { range, state, associations }),
+      };
+    }
+
+    if (name === 'channels_detail') {
+      const bucket = range.to - range.from <= 36 * HOUR_MS ? '15m' : '1h';
+      return {
+        meta: metaInfo,
+        range,
+        channels: channels(searchParams, { range, state, associations, channelStates }),
+        status: status(searchParams, { range, level: 'channel', bucket, state, channelStates }),
+      };
+    }
+
+    if (name === 'groups_detail') {
+      const bucket = range.to - range.from <= 36 * HOUR_MS ? '15m' : '1h';
+      return {
+        meta: metaInfo,
+        range,
+        groups: groups(searchParams, { range, state }),
+        status: status(searchParams, { range, level: 'group', bucket, state, channelStates }),
+      };
+    }
+
+    if (name === 'rank') {
+      const bucket = range.to - range.from <= 36 * HOUR_MS ? '15m' : '1h';
+      const pr = profit(searchParams, { range, granularity, state, associations, channelStates });
+      return {
+        meta: metaInfo,
+        range,
+        channels: channels(searchParams, { range, state, associations, channelStates }),
+        groups: groups(searchParams, { range, state }),
+        users: users(searchParams, { range, state }),
+        models: models(searchParams, { range, state, associations }),
+        profit_sites: pr.sites,
+        status_channel: status(searchParams, { range, level: 'channel', bucket, state, channelStates }),
+      };
+    }
+
+    if (name === 'upstreams') {
+      const channelRevMap = queryChannelRevenueMap(source, range, state.ready);
+      const accounts = buildAccounts(range, associations, { state, preloadedRevenue: channelRevMap });
+      const pr = profit(searchParams, { range, granularity, state, associations, channelStates });
+      return {
+        meta: metaInfo,
+        range,
+        upstreams: upstreams(searchParams, { range, state, associations, channelStates, accounts }),
+        capital: capital(searchParams, { range, state, associations, channelStates, accounts, nowMs }),
+        profit_sites: pr.sites,
+        profit_quality: pr.quality,
+      };
+    }
+
+    // name === 'system'
+    const svcInput = typeof getServiceHealthInput === 'function'
+      ? getServiceHealthInput()
+      : { settings: { health: getHealthSettings() }, collector: null };
+    const svcArgs = (rangeType === '24h' || rangeType === '7d')
+      ? { range: rangeType }
+      : { from: range.from, to: range.to };
+    const services = buildServiceHealth({
+      dashboard,
+      settings: svcInput.settings,
+      collector: svcInput.collector,
+      now: nowMs,
+      ...svcArgs,
+    });
+    const errRange = range.to - range.from > MAX_ERROR_RANGE_MS
+      ? { from: range.to - MAX_ERROR_RANGE_MS, to: range.to }
+      : range;
+    const errs = errors(new URLSearchParams({
+      from: String(errRange.from),
+      to: String(errRange.to),
+    }));
+    return {
+      meta: metaInfo,
+      range,
+      services,
+      errors: errs,
+      healthz: { ok: true },
+    };
   }
 
   return {
@@ -2535,6 +2648,7 @@ export function createApi({
     rows,
     routeGraph,
     siteLogoSource,
+    view,
     cacheVersion,
   };
 }

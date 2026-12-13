@@ -6,7 +6,7 @@
  * logs_daily 为聚合归档预留，当前只建表不写（明细超过保留期后仍能看历史）。
  */
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** 余额快照的归一化要求：balance 必须已按账户 unit 折算（newapi 的 quota / quota_per_unit） */
 export const BALANCE_RAW_COLUMNS = {
@@ -122,6 +122,8 @@ export const DASHBOARD_SCHEMA = [
      status      TEXT,
      detail      TEXT
    )`,
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_job_fin ON job_runs(job, finished_at DESC, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_started ON job_runs(started_at)',
 
   // 主动告警的当前状态：同一 key 只保留一行，用于去重、恢复和面板展示。
   `CREATE TABLE IF NOT EXISTS alert_state (
