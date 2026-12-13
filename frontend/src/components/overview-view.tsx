@@ -1,3 +1,4 @@
+import { useMemo } from "react"
 import { FundingStrip } from "@/components/funding-strip"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -6,16 +7,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import {
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  Tooltip as RechartsTooltip,
-  XAxis,
-  YAxis,
-} from "@/lib/recharts-sized"
+import { ComposedSvgChart, type ChartSeries } from "@/components/charts/composed-svg-chart"
+import { Sparkline } from "@/components/charts/sparkline"
 import {
   DollarSign,
   Activity,
@@ -61,20 +54,6 @@ export interface ActiveChannel {
 
 export type TrendChartItem = Record<string, string | number | null | undefined>
 
-function MetricTrend({ values, label, color }: { values: (number | null)[]; label: string; color: string }) {
-  const valid = values.filter((value): value is number => value != null && Number.isFinite(value))
-  if (valid.length < 2) return null
-  const min = Math.min(...valid)
-  const span = Math.max(...valid) - min
-  const path = values.map((value, index) => {
-    if (value == null || !Number.isFinite(value)) return ""
-    const previous = values[index - 1]
-    const connected = previous != null && Number.isFinite(previous)
-    return `${connected ? "L" : "M"}${index / Math.max(1, values.length - 1) * 200},${span > 0 ? 30 - (value - min) / span * 26 : 17}`
-  }).join(" ")
-  return <svg viewBox="0 0 200 34" preserveAspectRatio="none" className="mt-auto h-9 w-full" role="img" aria-label={label}><title>{label}</title><path d={path} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" /></svg>
-}
-
 interface OverviewViewProps {
   timeRange: RangeType
   kpiData: KpiData
@@ -91,7 +70,6 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({
-  timeRange,
   kpiData,
   activeChannels,
   trendChartData,
@@ -107,6 +85,25 @@ export function OverviewView({
   const isRawUnit = getPreferences().display.unitSystem === "raw"
   // 为数字和单位预留完整刻度宽度，避免中文单位折行。
   const tokenAxisWidth = isRawUnit ? 108 : 76
+  const trendSeries = useMemo<ChartSeries[]>(
+    () =>
+      activeChannels.map((channel) => ({
+        key: channel.key,
+        label: channel.name,
+        type: "bar",
+        axis: "left",
+        stack: "revenue",
+        color: getChannelColor(channel.channel_id),
+      })),
+    [activeChannels, getChannelColor]
+  )
+  const trafficSeries = useMemo<ChartSeries[]>(
+    () => [
+      { key: "tokens", label: "Token 消耗", type: "area", axis: "left", color: "var(--chart-2)" },
+      { key: "cacheRate", label: "缓存命中率", type: "line", axis: "right", color: "var(--chart-3)", dashed: true },
+    ],
+    []
+  )
   const ledgerAccounts = profitData?.sites.filter((site) => site.kind !== "external")
   const coveredAccounts = ledgerAccounts?.filter((site) => site.status === "complete").length
   const missingAccounts = profitData ? profitData.quality?.accounts_missing_balance?.length ?? 0 : undefined
@@ -225,7 +222,7 @@ export function OverviewView({
                 {formatNumber(kpiData.requests)}
               </div>
             </div>
-            <MetricTrend values={trafficChartData.map((point) => point.requests)} label="区间请求走势" color="var(--chart-1)" />
+            <Sparkline values={trafficChartData.map((point) => point.requests)} width={200} height={34} stroke="var(--chart-1)" className="mt-auto h-9 w-full" />
           </CardContent>
         </Card>
 
@@ -243,7 +240,7 @@ export function OverviewView({
                 {formatTokens(kpiData.tokens)}
               </div>
             </div>
-            <MetricTrend values={trafficChartData.map((point) => point.tokens)} label="区间 Token 走势" color="var(--chart-2)" />
+            <Sparkline values={trafficChartData.map((point) => point.tokens)} width={200} height={34} stroke="var(--chart-2)" className="mt-auto h-9 w-full" />
           </CardContent>
         </Card>
 
@@ -269,7 +266,7 @@ export function OverviewView({
                 {formatPercent(kpiData.cacheRate)}
               </div>
             </div>
-            <MetricTrend values={trafficChartData.map((point) => point.cacheRate)} label="区间缓存率走势" color="var(--chart-3)" />
+            <Sparkline values={trafficChartData.map((point) => point.cacheRate)} width={200} height={34} stroke="var(--chart-3)" className="mt-auto h-9 w-full" />
             {kpiData.isCache7d && <span className="text-[12px] text-muted-foreground">近7天缓存率</span>}
           </CardContent>
         </Card>
@@ -286,96 +283,62 @@ export function OverviewView({
           </CardHeader>
 
           <CardContent className="p-0 pb-2 flex-1 min-h-[220px] md:min-h-0 flex flex-col w-full">
-            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart
-                  data={trendChartData}
-                  margin={{ top: 10, right: 10, left: 4, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="var(--border)"
-                    strokeOpacity={0.6}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tickLine={false}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  />
-                  <YAxis
-                    yAxisId="left"
-                    tickLine={false}
-                    axisLine={false}
-                    width={44}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                    tickFormatter={(val) => `$${val}`}
-                  />
-                  <RechartsTooltip
-                    content={({ active, payload }) => {
-                      if (!active || !payload || !payload.length) return null
-                      const point = payload[0].payload
-                      const channelItems = payload
-                        .filter((p) => p.dataKey !== "requests" && typeof p.value === "number" && p.value > 0)
-                        .sort((a, b) => Number(b.value) - Number(a.value))
-                      const totalRev = channelItems.reduce(
-                        (sum, item) => sum + (typeof item.value === "number" ? item.value : 0),
-                        0
-                      )
+            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0 flex flex-col">
+              <ComposedSvgChart
+                data={trendChartData}
+                labelKey="label"
+                minHeight={180}
+                className="flex-1 min-h-0"
+                margin={{ top: 10, right: 10, left: 4, bottom: 0 }}
+                leftAxis={{ width: 44, formatter: (val) => `$${val}` }}
+                series={trendSeries}
+                renderTooltip={(point) => {
+                  const channelItems = activeChannels
+                    .map((channel) => {
+                      const raw = point[channel.key]
+                      return {
+                        channel,
+                        value: typeof raw === "number" && Number.isFinite(raw) ? raw : 0,
+                      }
+                    })
+                    .filter((item) => item.value > 0)
+                    .sort((a, b) => b.value - a.value)
+                  const totalRev = channelItems.reduce((sum, item) => sum + item.value, 0)
 
-                      return (
-                        <div className="rounded-lg border border-border bg-card p-2.5 text-[12px] leading-[16px] shadow-md space-y-1.5 min-w-[200px]">
-                          <div className="font-medium text-foreground border-b border-border pb-1">
-                            {point.fullLabel}
-                          </div>
-                          <div className="space-y-1 max-h-[160px] overflow-y-auto">
-                            {channelItems.map((item) => {
-                              const channel = activeChannels.find((entry) => entry.key === item.dataKey)
-                              return (
-                                <div
-                                  key={String(item.dataKey)}
-                                  className="flex items-center justify-between gap-3 text-muted-foreground text-[12px]"
-                                >
-                                  <div className="flex items-center gap-2 truncate max-w-[140px]">
-                                    <span
-                                      className="size-2 rounded-full shrink-0"
-                                      style={{ backgroundColor: channel ? getChannelColor(channel.channel_id) : "var(--muted-foreground)" }}
-                                    />
-                                    <span className="truncate">{item.name}</span>
-                                  </div>
-                                  <span className="font-mono text-foreground tabular-nums font-semibold">
-                                    {formatCurrency(Number(item.value))}
-                                  </span>
-                                </div>
-                                )
-                              })}
+                  return (
+                    <div className="space-y-1.5 min-w-[190px]">
+                      <div className="font-medium text-foreground border-b border-border pb-1">
+                        {typeof point.fullLabel === "string" ? point.fullLabel : String(point.label ?? "")}
+                      </div>
+                      <div className="space-y-1 max-h-[160px] overflow-y-auto">
+                        {channelItems.map((item) => (
+                          <div
+                            key={item.channel.key}
+                            className="flex items-center justify-between gap-3 text-muted-foreground text-[12px]"
+                          >
+                            <div className="flex items-center gap-2 truncate max-w-[140px]">
+                              <span
+                                className="size-2 rounded-full shrink-0"
+                                style={{ backgroundColor: getChannelColor(item.channel.channel_id) }}
+                              />
+                              <span className="truncate">{item.channel.name}</span>
                             </div>
-                            <div className="border-t border-border pt-1.5 flex justify-between font-medium text-[12px]">
-                              <span className="text-muted-foreground">时段总额:</span>
-                              <span className="font-mono tabular-nums text-foreground font-semibold">
-                                {formatCurrency(totalRev)}
-                              </span>
-                            </div>
+                            <span className="font-mono text-foreground tabular-nums font-semibold">
+                              {formatCurrency(item.value)}
+                            </span>
                           </div>
-                        )
-                      }}
-                    />
-                    {activeChannels.map((channel) => (
-                      <Bar
-                        key={channel.key}
-                        yAxisId="left"
-                        dataKey={channel.key}
-                        name={channel.name}
-                        stackId="revenue"
-                        fill={getChannelColor(channel.channel_id)}
-                        stroke="none"
-                        maxBarSize={timeRange === "24h" ? 20 : 42}
-                        isAnimationActive={false}
-                      />
-                    ))}
-                  </ComposedChart>
-                </ResponsiveContainer>
+                        ))}
+                      </div>
+                      <div className="border-t border-border pt-1.5 flex justify-between font-medium text-[12px]">
+                        <span className="text-muted-foreground">时段总额:</span>
+                        <span className="font-mono tabular-nums text-foreground font-semibold">
+                          {formatCurrency(totalRev)}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }}
+              />
             </div>
           </CardContent>
         </Card>
@@ -389,114 +352,66 @@ export function OverviewView({
           </CardHeader>
 
           <CardContent className="p-0 pb-2 flex-1 min-h-[220px] md:min-h-0 flex flex-col w-full">
-            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart
-                  data={trafficChartData}
-                  margin={{ top: 10, right: 6, left: 0, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="var(--border)"
-                    strokeOpacity={0.6}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tickLine={false}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  />
-                  {/* 左轴：Token 消耗量（遵循统一单位，留足宽度与 0 左边距） */}
-                  <YAxis
-                    yAxisId="tokens"
-                    orientation="left"
-                    tickLine={false}
-                    axisLine={false}
-                    width={tokenAxisWidth}
-                    tick={{ fill: "var(--chart-2)", fontSize: 12 }}
-                    tickFormatter={(val) => formatQuantity(val)}
-                  />
-                  {/* 右轴：缓存命中率 (0–100%) */}
-                  <YAxis
-                    yAxisId="cacheRate"
-                    orientation="right"
-                    domain={[0, 1]}
-                    ticks={[0, 0.5, 1]}
-                    tickLine={false}
-                    axisLine={false}
-                    width={34}
-                    tick={{ fill: "var(--chart-3)", fontSize: 12 }}
-                    tickFormatter={(val) => `${Math.round(val * 100)}%`}
-                  />
-                  <RechartsTooltip
-                    content={({ active, payload }) => {
-                      if (!active || !payload || !payload.length) return null
-                      const point = payload[0].payload as Record<string, unknown>
-                      const tokens = typeof point.tokens === "number" ? point.tokens : null
-                      const cache = typeof point.cacheRate === "number" ? point.cacheRate : null
+            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0 flex flex-col">
+              <ComposedSvgChart
+                data={trafficChartData}
+                labelKey="label"
+                minHeight={180}
+                className="flex-1 min-h-0"
+                margin={{ top: 10, right: 6, left: 0, bottom: 0 }}
+                leftAxis={{
+                  width: tokenAxisWidth,
+                  color: "var(--chart-2)",
+                  formatter: (val) => formatQuantity(val),
+                }}
+                rightAxis={{
+                  domain: [0, 1],
+                  ticks: [0, 0.5, 1],
+                  width: 34,
+                  color: "var(--chart-3)",
+                  formatter: (val) => `${Math.round(val * 100)}%`,
+                }}
+                series={trafficSeries}
+                renderTooltip={(point) => {
+                  const tokens = typeof point.tokens === "number" ? point.tokens : null
+                  const cache = typeof point.cacheRate === "number" ? point.cacheRate : null
 
-                      return (
-                        <div className="rounded-lg border border-border bg-card p-2.5 text-[12px] leading-[16px] shadow-md space-y-1.5 min-w-[190px]">
-                          <div className="font-medium text-foreground border-b border-border pb-1">
-                            {typeof point.fullLabel === "string" ? point.fullLabel : typeof point.label === "string" ? point.label : ""}
-                          </div>
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-3 text-muted-foreground">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="size-2 rounded-xs bg-[var(--chart-2)] shrink-0" />
-                                <span>Token:</span>
-                              </span>
-                              <span
-                                className="font-mono tabular-nums text-foreground font-semibold"
-                                title={tokens != null ? `${formatRawNumber(tokens)} Tokens` : undefined}
-                              >
-                                {tokens != null ? formatTokenCn(tokens) : "—"}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between gap-3 text-muted-foreground">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="w-2 border-t-2 border-dashed border-[var(--chart-3)] shrink-0" />
-                                <span>缓存率:</span>
-                              </span>
-                              <span className="font-mono tabular-nums text-foreground font-semibold">
-                                {cache != null ? formatPercent(cache) : "—"}
-                              </span>
-                            </div>
-                          </div>
+                  return (
+                    <div className="space-y-1.5 min-w-[176px]">
+                      <div className="font-medium text-foreground border-b border-border pb-1">
+                        {typeof point.fullLabel === "string"
+                          ? point.fullLabel
+                          : typeof point.label === "string"
+                            ? point.label
+                            : ""}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-3 text-muted-foreground">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="size-2 rounded-xs bg-[var(--chart-2)] shrink-0" />
+                            <span>Token:</span>
+                          </span>
+                          <span
+                            className="font-mono tabular-nums text-foreground font-semibold"
+                            title={tokens != null ? `${formatRawNumber(tokens)} Tokens` : undefined}
+                          >
+                            {tokens != null ? formatTokenCn(tokens) : "—"}
+                          </span>
                         </div>
-                      )
-                    }}
-                  />
-                  {/* Token 消耗折线 */}
-                  <Line
-                    yAxisId="tokens"
-                    type="monotone"
-                    dataKey="tokens"
-                    name="Token 消耗"
-                    stroke="var(--chart-2)"
-                    strokeWidth={2}
-                    dot={{ r: 2, fill: "var(--chart-2)" }}
-                    activeDot={{ r: 4 }}
-                    isAnimationActive={false}
-                    connectNulls={false}
-                  />
-                  {/* 缓存命中率折线 (虚线区分) */}
-                  <Line
-                    yAxisId="cacheRate"
-                    type="monotone"
-                    dataKey="cacheRate"
-                    name="缓存命中率"
-                    stroke="var(--chart-3)"
-                    strokeWidth={2}
-                    strokeDasharray="3 3"
-                    dot={{ r: 2, fill: "var(--chart-3)" }}
-                    activeDot={{ r: 4 }}
-                    isAnimationActive={false}
-                    connectNulls={false}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
+                        <div className="flex items-center justify-between gap-3 text-muted-foreground">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2 border-t-2 border-dashed border-[var(--chart-3)] shrink-0" />
+                            <span>缓存率:</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-foreground font-semibold">
+                            {cache != null ? formatPercent(cache) : "—"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                }}
+              />
             </div>
           </CardContent>
 

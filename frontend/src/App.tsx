@@ -8,15 +8,34 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AppSidebar, type ViewKey } from "@/components/app-sidebar"
 import { TopBar } from "@/components/top-bar"
 import { OverviewView, type KpiData } from "@/components/overview-view"
-import { ProfitView } from "@/components/profit-view"
-import { DetailsView } from "@/components/details-view"
-import { RankView } from "@/components/rank-view"
-import { ModelsView } from "@/components/models-view"
-import { UpstreamsView } from "@/components/upstreams-view"
-import { ChannelRoutesView } from "@/components/channel-routes-view"
-import { QualityView } from "@/components/quality-view"
-import { SystemView } from "@/components/system-view"
-import { SettingsView } from "@/components/settings-view"
+
+const ProfitView = React.lazy(() =>
+  import("@/components/profit-view").then((m) => ({ default: m.ProfitView }))
+)
+const DetailsView = React.lazy(() =>
+  import("@/components/details-view").then((m) => ({ default: m.DetailsView }))
+)
+const RankView = React.lazy(() =>
+  import("@/components/rank-view").then((m) => ({ default: m.RankView }))
+)
+const ModelsView = React.lazy(() =>
+  import("@/components/models-view").then((m) => ({ default: m.ModelsView }))
+)
+const UpstreamsView = React.lazy(() =>
+  import("@/components/upstreams-view").then((m) => ({ default: m.UpstreamsView }))
+)
+const ChannelRoutesView = React.lazy(() =>
+  import("@/components/channel-routes-view").then((m) => ({ default: m.ChannelRoutesView }))
+)
+const QualityView = React.lazy(() =>
+  import("@/components/quality-view").then((m) => ({ default: m.QualityView }))
+)
+const SystemView = React.lazy(() =>
+  import("@/components/system-view").then((m) => ({ default: m.SystemView }))
+)
+const SettingsView = React.lazy(() =>
+  import("@/components/settings-view").then((m) => ({ default: m.SettingsView }))
+)
 import {
   fetchView,
   type ChannelsDetailViewPayload,
@@ -656,125 +675,133 @@ export function App() {
                   />
                 )}
 
-                {currentView === "profit" && profitPayload && (
-                  <ProfitView
-                    timeRange={timeRange}
-                    profitChartData={profitChartData}
-                    tableData={tableData}
-                    quality={profitPayload.profit?.quality}
-                    unmappedRevenue={profitPayload.profit?.unmapped?.revenue}
-                  />
-                )}
+                <React.Suspense
+                  fallback={
+                    <div className="flex-1 min-h-0 flex flex-col gap-3">
+                      <Skeleton className="h-24 rounded-xl" />
+                      <Skeleton className="flex-1 min-h-[220px] rounded-xl" />
+                    </div>
+                  }
+                >
+                  {currentView === "profit" && profitPayload && (
+                    <ProfitView
+                      timeRange={timeRange}
+                      profitChartData={profitChartData}
+                      tableData={tableData}
+                      quality={profitPayload.profit?.quality}
+                      unmappedRevenue={profitPayload.profit?.unmapped?.revenue}
+                    />
+                  )}
 
-                {currentView === "rank" && rankPayload && (
-                  <RankView
-                    timeRange={timeRange}
-                    channels={rankPayload.channels?.rows ?? []}
-                    groups={rankPayload.groups?.groups ?? []}
-                    users={rankPayload.users?.users ?? []}
-                    profitSites={rankPayload.profit_sites ?? []}
-                    modelsData={rankPayload.models}
-                    statusChannel={rankPayload.status_channel}
-                    loading={loading}
-                    error={loadFailure}
-                    dateRange={rankPayload.range}
-                    refreshKey={viewRefreshKey}
-                    onNavigateChannelsDetail={() => navigate("channels_detail")}
-                    onNavigateGroupsDetail={() => navigate("groups_detail")}
-                  />
-                )}
+                  {currentView === "rank" && rankPayload && (
+                    <RankView
+                      timeRange={timeRange}
+                      channels={rankPayload.channels?.rows ?? []}
+                      groups={rankPayload.groups?.groups ?? []}
+                      users={rankPayload.users?.users ?? []}
+                      profitSites={rankPayload.profit_sites ?? []}
+                      modelsData={rankPayload.models}
+                      statusChannel={rankPayload.status_channel}
+                      loading={loading}
+                      error={loadFailure}
+                      dateRange={rankPayload.range}
+                      refreshKey={viewRefreshKey}
+                      onNavigateChannelsDetail={() => navigate("channels_detail")}
+                      onNavigateGroupsDetail={() => navigate("groups_detail")}
+                    />
+                  )}
 
-                {currentView === "models" && modelsPayload && (
-                  <ModelsView
-                    timeRange={timeRange}
-                    dateRange={modelsPayload.range}
-                    modelsData={modelsPayload.models}
-                    loading={loading}
-                    error={loadFailure}
-                    onRetry={handleRefresh}
-                    previewMode={import.meta.env.DEV && Boolean(meta?.preview)}
-                  />
-                )}
+                  {currentView === "models" && modelsPayload && (
+                    <ModelsView
+                      timeRange={timeRange}
+                      dateRange={modelsPayload.range}
+                      modelsData={modelsPayload.models}
+                      loading={loading}
+                      error={loadFailure}
+                      onRetry={handleRefresh}
+                      previewMode={import.meta.env.DEV && Boolean(meta?.preview)}
+                    />
+                  )}
 
-                {currentView === "channels_detail" && channelsPayload && (
-                  <DetailsView
-                    key="channels_detail"
-                    timeRange={timeRange}
-                    dateRange={channelsPayload.range}
-                    channels={channelsPayload.channels?.rows ?? []}
-                    groups={[]}
-                    statusData={channelsPayload.status}
-                    fixedLevel="channel"
-                  />
-                )}
+                  {currentView === "channels_detail" && channelsPayload && (
+                    <DetailsView
+                      key="channels_detail"
+                      timeRange={timeRange}
+                      dateRange={channelsPayload.range}
+                      channels={channelsPayload.channels?.rows ?? []}
+                      groups={[]}
+                      statusData={channelsPayload.status}
+                      fixedLevel="channel"
+                    />
+                  )}
 
-                {currentView === "groups_detail" && groupsPayload && (
-                  <DetailsView
-                    key="groups_detail"
-                    timeRange={timeRange}
-                    dateRange={groupsPayload.range}
-                    channels={[]}
-                    groups={groupsPayload.groups?.groups ?? []}
-                    statusData={groupsPayload.status}
-                    fixedLevel="group"
-                  />
-                )}
+                  {currentView === "groups_detail" && groupsPayload && (
+                    <DetailsView
+                      key="groups_detail"
+                      timeRange={timeRange}
+                      dateRange={groupsPayload.range}
+                      channels={[]}
+                      groups={groupsPayload.groups?.groups ?? []}
+                      statusData={groupsPayload.status}
+                      fixedLevel="group"
+                    />
+                  )}
 
-                {currentView === "upstreams" && upstreamsPayload && (
-                  <UpstreamsView
-                    timeRange={timeRange}
-                    accounts={upstreamsPayload.upstreams?.accounts ?? []}
-                    capital={upstreamsPayload.capital}
-                    profitSites={upstreamsPayload.profit_sites ?? []}
-                    quality={upstreamsPayload.profit_quality}
-                    dateRange={upstreamsPayload.range}
-                    refreshKey={viewRefreshKey}
-                  />
-                )}
+                  {currentView === "upstreams" && upstreamsPayload && (
+                    <UpstreamsView
+                      timeRange={timeRange}
+                      accounts={upstreamsPayload.upstreams?.accounts ?? []}
+                      capital={upstreamsPayload.capital}
+                      profitSites={upstreamsPayload.profit_sites ?? []}
+                      quality={upstreamsPayload.profit_quality}
+                      dateRange={upstreamsPayload.range}
+                      refreshKey={viewRefreshKey}
+                    />
+                  )}
 
-                {currentView === "routes" && routesPayload && (
-                  <ChannelRoutesView
-                    refreshKey={viewRefreshKey}
-                    routesData={routesPayload.routes}
-                    loading={loading}
-                    error={loadFailure}
-                    onRefresh={handleRefresh}
-                  />
-                )}
+                  {currentView === "routes" && routesPayload && (
+                    <ChannelRoutesView
+                      refreshKey={viewRefreshKey}
+                      routesData={routesPayload.routes}
+                      loading={loading}
+                      error={loadFailure}
+                      onRefresh={handleRefresh}
+                    />
+                  )}
 
-                {currentView === "quality" && qualityPayload && (
-                  <QualityView
-                    quality={qualityPayload.quality ?? {}}
-                    accounts={qualityPayload.accounts ?? []}
-                    dateRange={null}
-                    timeRange={timeRange}
-                    previewMode={import.meta.env.DEV && Boolean(meta?.preview)}
-                  />
-                )}
+                  {currentView === "quality" && qualityPayload && (
+                    <QualityView
+                      quality={qualityPayload.quality ?? {}}
+                      accounts={qualityPayload.accounts ?? []}
+                      dateRange={null}
+                      timeRange={timeRange}
+                      previewMode={import.meta.env.DEV && Boolean(meta?.preview)}
+                    />
+                  )}
 
-                {currentView === "system" && systemPayload && (
-                  <SystemView
-                    quality={{}}
-                    accounts={[]}
-                    servicesData={systemPayload.services}
-                    errorsData={systemPayload.errors}
-                    healthzOk={systemPayload.healthz?.ok ?? null}
-                    externalLoading={loading}
-                    externalError={loadFailure}
-                    dateRange={systemPayload.range}
-                    timeRange={timeRange}
-                    previewMode={import.meta.env.DEV && Boolean(meta?.preview)}
-                    lastRefreshTime={lastLoadedAt}
-                    refreshKey={viewRefreshKey}
-                  />
-                )}
+                  {currentView === "system" && systemPayload && (
+                    <SystemView
+                      quality={{}}
+                      accounts={[]}
+                      servicesData={systemPayload.services}
+                      errorsData={systemPayload.errors}
+                      healthzOk={systemPayload.healthz?.ok ?? null}
+                      externalLoading={loading}
+                      externalError={loadFailure}
+                      dateRange={systemPayload.range}
+                      timeRange={timeRange}
+                      lastRefreshTime={lastLoadedAt}
+                      refreshKey={viewRefreshKey}
+                    />
+                  )}
 
-                {currentView === "settings" && (
-                  <SettingsView
-                    meta={meta}
-                    lastRefreshTime={lastLoadedAt}
-                  />
-                )}
+                  {currentView === "settings" && (
+                    <SettingsView
+                      meta={meta}
+                      lastRefreshTime={lastLoadedAt}
+                    />
+                  )}
+                </React.Suspense>
               </>
             )}
             </div>

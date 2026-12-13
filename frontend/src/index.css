@@ -1,7 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/inter";
+
+/* 仅保留拉丁字母与数字可变字体子集，消除多语种 woff2 分片与 FOIT */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD;
+}
 
 @custom-variant dark (&:is(.dark *));
 
@@ -150,13 +159,11 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
-    text-rendering: optimizeLegibility;
     scrollbar-width: thin;
     scrollbar-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent) transparent;
   }
   html, body {
     @apply font-sans bg-background text-foreground;
-    text-rendering: optimizeLegibility;
     overflow-x: hidden;
   }
 

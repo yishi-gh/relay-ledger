@@ -9,16 +9,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import {
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  Tooltip as RechartsTooltip,
-  XAxis,
-  YAxis,
-} from "@/lib/recharts-sized"
+import { ComposedSvgChart } from "@/components/charts/composed-svg-chart"
 import { AlertCircle } from "lucide-react"
 import {
   formatCurrency,
@@ -362,125 +353,70 @@ export function ProfitView({
           </CardHeader>
 
           <CardContent className="p-0 flex-1 flex flex-col min-h-0 w-full py-1.5">
-            <div className="h-[220px] md:h-auto md:flex-1 md:min-h-0 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart
-                  data={profitChartData}
-                  margin={{ top: 10, right: 8, left: 4, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="var(--border)"
-                    strokeOpacity={0.6}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tickLine={false}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  />
-                  <YAxis
-                    yAxisId="left"
-                    tickLine={false}
-                    axisLine={false}
-                    width={44}
-                    tickCount={6}
-                    domain={leftDomain}
-                    ticks={leftTicks}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                    tickFormatter={formatAxisMoney}
-                  />
-                  <YAxis
-                    yAxisId="right"
-                    orientation="right"
-                    tickLine={false}
-                    axisLine={false}
-                    width={38}
-                    tickCount={6}
-                    domain={rightDomain}
-                    ticks={rightTicks}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                    tickFormatter={formatAxisPercent}
-                  />
-                  <RechartsTooltip cursor={{ fill: "var(--muted)", fillOpacity: 0.35, stroke: "none" }}
-                    content={({ active, payload }) => {
-                      if (!active || !payload || !payload.length) return null
-                      const point = payload[0].payload
-                      return (
-                        <div className="rounded-lg border border-border bg-card p-2.5 text-[12px] leading-[16px] shadow-md space-y-1.5 min-w-[180px]">
-                          <div className="font-medium text-foreground border-b border-border pb-1">
-                            {point.fullLabel}
-                          </div>
-                          <div className="flex justify-between text-muted-foreground">
-                            <span>售出:</span>
-                            <span className="font-mono tabular-nums text-foreground font-semibold text-[14px]">
-                              {formatCurrency(point.revenue)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-muted-foreground">
-                            <span>成本:</span>
-                            <span className="font-mono tabular-nums text-foreground font-semibold text-[14px]">
-                              {formatCurrency(point.cost)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-muted-foreground">
-                            <span>利润:</span>
-                            <span
-                              className={`font-mono tabular-nums font-semibold text-[14px] ${
-                                point.profit != null && point.profit < 0
-                                  ? "text-destructive"
-                                  : "text-foreground"
-                              }`}
-                            >
-                              {formatCurrency(point.profit)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-muted-foreground">
-                            <span>毛利率:</span>
-                            <span className="font-mono tabular-nums text-foreground font-semibold text-[14px]">
-                              {formatPercent(point.margin)}
-                            </span>
-                          </div>
-                        </div>
-                      )
-                    }}
-                  />
-                  <Bar
-                    yAxisId="left"
-                    dataKey="cost"
-                    name="成本"
-                    fill="var(--chart-cost)"
-                    stroke="none"
-                    radius={[2, 2, 0, 0]}
-                    maxBarSize={timeRange === "24h" ? 18 : 42}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey="profit"
-                    name="利润"
-                    stroke="var(--chart-1)"
-                    strokeWidth={2}
-                    connectNulls={false}
-                    dot={{ r: 2.5, fill: "var(--chart-1)" }}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="right"
-                    type="monotone"
-                    dataKey="margin"
-                    name="毛利率"
-                    stroke="var(--chart-2)"
-                    strokeWidth={2}
-                    strokeDasharray="4 4"
-                    connectNulls={false}
-                    dot={{ r: 2.5, fill: "var(--chart-2)" }}
-                    isAnimationActive={false}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
+            <div className="h-[220px] md:h-auto md:flex-1 md:min-h-0 w-full min-w-0 flex flex-col">
+              <ComposedSvgChart
+                data={profitChartData}
+                labelKey="label"
+                minHeight={180}
+                className="flex-1 min-h-0"
+                margin={{ top: 10, right: 8, left: 4, bottom: 0 }}
+                leftAxis={{
+                  width: 44,
+                  tickCount: 6,
+                  domain: leftDomain,
+                  ticks: leftTicks,
+                  formatter: formatAxisMoney,
+                }}
+                rightAxis={{
+                  width: 38,
+                  tickCount: 6,
+                  domain: rightDomain,
+                  ticks: rightTicks,
+                  formatter: formatAxisPercent,
+                }}
+                series={[
+                  { key: "cost", label: "成本", type: "bar", axis: "left", color: "var(--chart-cost)" },
+                  { key: "profit", label: "利润", type: "line", axis: "left", color: "var(--chart-1)" },
+                  { key: "margin", label: "毛利率", type: "line", axis: "right", color: "var(--chart-2)", dashed: true },
+                ]}
+                renderTooltip={(point) => (
+                  <div className="space-y-1.5 min-w-[168px]">
+                    <div className="font-medium text-foreground border-b border-border pb-1">
+                      {point.fullLabel}
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>售出:</span>
+                      <span className="font-mono tabular-nums text-foreground font-semibold text-[13px]">
+                        {formatCurrency(point.revenue)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>成本:</span>
+                      <span className="font-mono tabular-nums text-foreground font-semibold text-[13px]">
+                        {formatCurrency(point.cost)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>利润:</span>
+                      <span
+                        className={`font-mono tabular-nums font-semibold text-[13px] ${
+                          point.profit != null && point.profit < 0
+                            ? "text-destructive"
+                            : "text-foreground"
+                        }`}
+                      >
+                        {formatCurrency(point.profit)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>毛利率:</span>
+                      <span className="font-mono tabular-nums text-foreground font-semibold text-[13px]">
+                        {formatPercent(point.margin)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              />
             </div>
           </CardContent>
 

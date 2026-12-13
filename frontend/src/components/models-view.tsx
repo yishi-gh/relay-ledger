@@ -9,7 +9,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Cpu, DollarSign, Activity, Coins, Inbox, AlertCircle } from "lucide-react"
+import { Cpu, DollarSign, Activity, Coins, Inbox } from "lucide-react"
 import {
   formatCurrency,
   formatNumber,
@@ -24,9 +24,10 @@ import {
   getSortHeaderAttrs,
 } from "@/lib/table-sort"
 import { ColPicker, type ColumnItem } from "@/components/col-picker"
+import { KpiCard } from "@/components/kpi-card"
+import { ViewState } from "@/components/view-state"
 import {
   fetchModels,
-  getMockModels,
   type ModelItem,
   type ModelsPayload,
   type DateRange,
@@ -122,17 +123,8 @@ export function ModelsView({
 
   // 数据请求（外部 /api/view 已提供时跳过自拉请求）
   React.useEffect(() => {
-    if (modelsData !== undefined) return
+    if (modelsData !== undefined || !dateRange) return
     const controller = new AbortController()
-
-    if (!dateRange) {
-      if (previewMode) {
-        Promise.resolve().then(() => {
-          if (!controller.signal.aborted) setLocalData(getMockModels())
-        })
-      }
-      return () => controller.abort()
-    }
 
     void fetchModels(dateRange, { signal: controller.signal })
       .then((res) => {
@@ -143,14 +135,9 @@ export function ModelsView({
       })
       .catch((error) => {
         if (controller.signal.aborted) return
-        if (previewMode) {
-          setLocalData(getMockModels())
-          setLocalNotReady(false)
-        } else {
-          setLocalNotReady(true)
-          setLocalData(null)
-          setLocalFetchError(error instanceof Error ? error.message : String(error))
-        }
+        setLocalNotReady(true)
+        setLocalData(null)
+        setLocalFetchError(error instanceof Error ? error.message : String(error))
       })
 
     return () => {
@@ -161,7 +148,7 @@ export function ModelsView({
   const data = modelsData !== undefined ? modelsData : localData
   const isLoading = modelsData !== undefined
     ? Boolean(externalLoading && !data)
-    : (!localNotReady && !localData && !(previewMode && !dateRange))
+    : (!localNotReady && !localData && Boolean(dateRange))
   const notReady = modelsData !== undefined ? Boolean(externalError && !data) : localNotReady
   const fetchError = modelsData !== undefined ? externalError : localFetchError
 
@@ -210,45 +197,28 @@ export function ModelsView({
     <div className="dashboard-view flex-1 min-h-0 min-w-0 flex flex-col gap-4 md:overflow-hidden">
       {/* 1. 顶部 4 张 KPI 卡片 */}
       <section className="grid grid-cols-2 md:grid-cols-4 gap-3.5 shrink-0">
-        <Card className="shadow-xs min-w-0 gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px] font-normal text-muted-foreground">模型数</span>
-            <Cpu className="size-4 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-1 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground">
-            {data ? totals.modelCount : "—"} <span className="text-[14px] font-normal font-sans text-muted-foreground">个</span>
-          </div>
-        </Card>
-
-        <Card className="shadow-xs min-w-0 gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px] font-normal text-muted-foreground">售出合计</span>
-            <DollarSign className="size-4" />
-          </div>
-          <div className="mt-3 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground">
-            {formatCurrency(data ? totals.revenue : null)}
-          </div>
-        </Card>
-
-        <Card className="shadow-xs min-w-0 gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px] font-normal text-muted-foreground">Token 合计</span>
-            <Activity className="size-4 text-indigo-500" />
-          </div>
-          <div className="mt-3 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground" title={data ? totals.tokens.toLocaleString("zh-CN") : undefined}>
-            {formatTokenCn(data ? totals.tokens : null)}
-          </div>
-        </Card>
-
-        <Card className="shadow-xs min-w-0 gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px] font-normal text-muted-foreground">每亿 Token 均价</span>
-            <Coins className="size-4 text-amber-500" />
-          </div>
-          <div className="mt-3 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground">
-            {formatCurrency(totals.avgPer1e8)}
-          </div>
-        </Card>
+        <KpiCard
+          label="模型数"
+          value={data ? totals.modelCount : "—"}
+          unit="个"
+          icon={<Cpu className="size-4 text-emerald-600 dark:text-emerald-400" />}
+        />
+        <KpiCard
+          label="售出合计"
+          value={formatCurrency(data ? totals.revenue : null)}
+          icon={<DollarSign className="size-4" />}
+        />
+        <KpiCard
+          label="Token 合计"
+          value={formatTokenCn(data ? totals.tokens : null)}
+          title={data ? totals.tokens.toLocaleString("zh-CN") : undefined}
+          icon={<Activity className="size-4 text-indigo-500" />}
+        />
+        <KpiCard
+          label="每亿 Token 均价"
+          value={formatCurrency(totals.avgPer1e8)}
+          icon={<Coins className="size-4 text-amber-500" />}
+        />
       </section>
 
       {/* 2. 下方整幅表 */}
@@ -277,26 +247,14 @@ export function ModelsView({
 
         <CardContent className="p-0 flex flex-col md:flex-1 md:min-h-0">
           {isLoading ? (
-            <div className="flex flex-col items-center justify-center py-16 md:py-4 md:flex-1 md:min-h-0 text-center text-[13px] text-muted-foreground">
-              正在加载模型明细…
-            </div>
+            <ViewState mode="loading" title="正在加载模型明细…" />
           ) : notReady ? (
-            <div className="flex flex-col items-center justify-center py-16 md:py-4 md:flex-1 md:min-h-0 md:overflow-auto text-center border border-dashed border-border rounded-lg bg-muted/20">
-              <AlertCircle className="size-8 text-muted-foreground mb-2" />
-              <span className="text-[14px] leading-[20px] font-medium text-foreground">
-                模型数据暂不可用
-              </span>
-              {fetchError && <span role="alert" className="mt-1 max-w-full break-words text-[12px] text-destructive">{fetchError}</span>}
-              {onRetry && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="mt-2 rounded-md border border-border px-2.5 py-1 text-[12px] text-foreground hover:bg-muted/50"
-                >
-                  重试
-                </button>
-              )}
-            </div>
+            <ViewState
+              mode="error"
+              title="模型数据暂不可用"
+              description={fetchError}
+              onRetry={onRetry}
+            />
           ) : (
             <div
               className="dashboard-table rounded-lg border border-border bg-card overflow-hidden md:flex-1 md:min-h-0"

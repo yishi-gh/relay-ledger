@@ -1,32 +1,57 @@
-import { resolve } from "node:path"
+import path from "path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
-const API_TARGET = "http://127.0.0.1:8788"
-
-// /api 同源代理：保留浏览器原始 Host/Origin，后端 PATCH 的同源校验才能继续通过。
-const apiProxy = {
-  "/api": {
-    target: API_TARGET,
-    changeOrigin: false,
-  },
-}
-
-// https://vite.dev/config/
 export default defineConfig({
-  // 生产挂在站点根路径；静态资源用绝对路径 /assets/...
-  base: "/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      "@": resolve(import.meta.dirname, "./src"),
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          const norm = id.replace(/\\/g, "/")
+          if (
+            norm.includes("/node_modules/react/") ||
+            norm.includes("/node_modules/react-dom/") ||
+            norm.includes("/node_modules/scheduler/")
+          ) {
+            return "react-vendor"
+          }
+          if (
+            norm.includes("/node_modules/@base-ui/") ||
+            norm.includes("/node_modules/lucide-react/") ||
+            norm.includes("/node_modules/class-variance-authority/") ||
+            norm.includes("/node_modules/clsx/") ||
+            norm.includes("/node_modules/tailwind-merge/")
+          ) {
+            return "ui-vendor"
+          }
+          return undefined
+        },
+      },
     },
   },
   server: {
-    proxy: apiProxy,
+    host: "127.0.0.1",
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:8788",
+        changeOrigin: false,
+      },
+    },
   },
   preview: {
-    proxy: apiProxy,
+    host: "127.0.0.1",
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:8788",
+        changeOrigin: false,
+      },
+    },
   },
 })

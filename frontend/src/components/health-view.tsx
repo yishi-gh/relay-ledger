@@ -12,11 +12,8 @@ import {
 } from "@/components/ui/table"
 import { Activity, AlertTriangle, HeartPulse, Inbox } from "lucide-react"
 import { formatBeijingShort, formatNumber } from "@/lib/formatters"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
+import { StatusMatrix } from "@/components/charts/status-matrix"
+import { KpiCard } from "@/components/kpi-card"
 import {
   fetchStatus,
   type DateRange,
@@ -266,46 +263,38 @@ export function HealthView({
                     </TableCell>
 
                     <TableCell className="px-2 py-0 h-8 align-middle" style={{ width: `${matrixColWidthPx}px` }}>
-                      <div
-                        className="flex items-center gap-[1px] h-4.5 w-full"
-                        style={{ minWidth: `${matrixContentMinPx}px` }}
-                        role="img"
-                        aria-label={`${component.name} 状态分布`}
-                      >
-                        {buckets.map((bucket, idx) => {
-                          const total = bucket.total ?? 0
-                          const errors = bucket.errors ?? 0
-                          const attempts = total + errors
-                          const successRate =
-                            attempts > 0
-                              ? ((total / attempts) * 100).toFixed(2)
-                              : null
-                          const rawState: StatusState = bucket.state ?? "none"
-                          const state: StatusState = rawState === "ok" && !errorsAvailable ? "unknown" : rawState
-                          const topErrors = bucket.top_errors ?? []
-
-                          return (
-                            <Tooltip key={bucket.t_ms ?? idx}>
-                              <TooltipTrigger
-                                render={
-                                  <span
-                                    className={cn(
-                                      "flex-1 basis-0 h-3.5 rounded-[1px] transition-opacity hover:opacity-80 cursor-pointer",
-                                      bucketMinWidthPx === 3 ? "min-w-[3px]" : "min-w-[2px]",
-                                      state === "unknown" && "health-pattern-unknown",
-                                      state === "none" && "shadow-[inset_0_0_0_1px_var(--border)]"
-                                    )}
-                                    style={{
-                                      backgroundColor: STATE_COLOR[state],
-                                    }}
-                                  />
-                                }
-                              />
-                              <TooltipContent
-                                side="top"
-                                sideOffset={4}
-                                className="flex flex-col gap-1 items-start text-left px-2.5 py-2 max-w-xs z-50 pointer-events-none"
-                              >
+                      <div style={{ minWidth: `${matrixContentMinPx}px` }}>
+                        <StatusMatrix
+                          ariaLabel={`${component.name} 状态分布`}
+                          className="h-4.5 gap-[1px]"
+                          cellClassName={cn(
+                            "h-3.5",
+                            bucketMinWidthPx === 3 ? "min-w-[3px]" : "min-w-[2px]"
+                          )}
+                          cells={buckets.map((bucket, idx) => {
+                            const rawState: StatusState = bucket.state ?? "none"
+                            const state: StatusState = rawState === "ok" && !errorsAvailable ? "unknown" : rawState
+                            return {
+                              key: bucket.t_ms ?? idx,
+                              color: STATE_COLOR[state],
+                              striped: state === "unknown",
+                              bordered: state === "none",
+                            }
+                          })}
+                          renderTooltip={(idx) => {
+                            const bucket = buckets[idx]
+                            if (!bucket) return null
+                            const total = bucket.total ?? 0
+                            const errors = bucket.errors ?? 0
+                            const attempts = total + errors
+                            const successRate =
+                              attempts > 0 ? ((total / attempts) * 100).toFixed(2) : null
+                            const rawState: StatusState = bucket.state ?? "none"
+                            const state: StatusState =
+                              rawState === "ok" && !errorsAvailable ? "unknown" : rawState
+                            const topErrors = bucket.top_errors ?? []
+                            return (
+                              <div className="flex flex-col gap-1 items-start text-left">
                                 <div className="font-semibold text-[12px] leading-tight flex items-center justify-between gap-2 w-full">
                                   <span>{bucket.label}</span>
                                   <span className="inline-flex items-center gap-1.5 text-[12px] font-medium px-1.5 py-0.5 rounded-[3px] bg-muted/80 text-foreground border border-border/60">
@@ -317,7 +306,11 @@ export function HealthView({
                                       )}
                                       style={{ backgroundColor: STATE_COLOR[state] }}
                                     />
-                                    <span>{rawState === "ok" && !errorsAvailable ? "错误采集未就绪" : STATE_LABEL[state]}</span>
+                                    <span>
+                                      {rawState === "ok" && !errorsAvailable
+                                        ? "错误采集未就绪"
+                                        : STATE_LABEL[state]}
+                                    </span>
                                   </span>
                                 </div>
                                 <div className="text-[12px] opacity-85 leading-tight">
@@ -332,9 +325,7 @@ export function HealthView({
                                 )}
                                 <div className="text-[12px] leading-tight pt-0.5">
                                   {topErrors.length === 0 ? (
-                                    <span className="opacity-75">
-                                      无错误码记录
-                                    </span>
+                                    <span className="opacity-75">无错误码记录</span>
                                   ) : (
                                     <div className="flex flex-col gap-0.5 font-mono">
                                       {topErrors.map((err) => (
@@ -349,10 +340,10 @@ export function HealthView({
                                     </div>
                                   )}
                                 </div>
-                              </TooltipContent>
-                            </Tooltip>
-                          )
-                        })}
+                              </div>
+                            )
+                          }}
+                        />
                       </div>
                     </TableCell>
 
@@ -503,46 +494,29 @@ export function HealthView({
     <div className="dashboard-view flex-1 min-h-0 min-w-0 flex flex-col gap-4 md:overflow-hidden">
       {/* 1. 顶部 3 张 KPI：整体 uptime、总请求、总错误 */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 shrink-0">
-        <Card className="shadow-xs gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px]">整体 uptime</span>
-            <HeartPulse className={cn("size-4", getHealthStatusColor(overall?.requests, overall?.errors, overall?.uptime))} />
-          </div>
-          <div className={cn("mt-3 text-[24px] leading-[28px] font-semibold font-mono tabular-nums", getHealthStatusColor(overall?.requests, overall?.errors, overall?.uptime))}>
-            {formatUptime(overall?.uptime ?? null)}
-          </div>
-          <span className="text-[12px] leading-[16px] text-muted-foreground mt-1">
-            观测成功率
-          </span>
-        </Card>
+        <KpiCard
+          label="整体 uptime"
+          value={formatUptime(overall?.uptime ?? null)}
+          icon={<HeartPulse className={cn("size-4", getHealthStatusColor(overall?.requests, overall?.errors, overall?.uptime))} />}
+          valueClassName={getHealthStatusColor(overall?.requests, overall?.errors, overall?.uptime)}
+          subtext="观测成功率"
+        />
 
-        <Card className="shadow-xs gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px]">总请求</span>
-            <Activity className="size-4 text-indigo-500" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-1 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground">
-            {formatNumber(overall?.requests ?? null)}
-            <span className="text-[14px] font-normal font-sans text-muted-foreground"> 次</span>
-          </div>
-          <span className="text-[12px] leading-[16px] text-muted-foreground mt-1">
-            区间成功请求
-          </span>
-        </Card>
+        <KpiCard
+          label="总请求"
+          value={formatNumber(overall?.requests ?? null)}
+          unit="次"
+          icon={<Activity className="size-4 text-indigo-500" />}
+          subtext="区间成功请求"
+        />
 
-        <Card className="shadow-xs gap-0 p-3.5 flex flex-col">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-[14px] leading-[20px]">总错误</span>
-            <AlertTriangle className="size-4 text-amber-500" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-1 text-[24px] leading-[28px] font-semibold font-mono tabular-nums text-foreground">
-            {formatNumber(overall?.errors ?? null)}
-            <span className="text-[14px] font-normal font-sans text-muted-foreground"> 次</span>
-          </div>
-          <span className="text-[12px] leading-[16px] text-muted-foreground mt-1">
-            {coverageSince !== null ? "来自源库 type=5 错误日志" : "暂无上游错误数据"}
-          </span>
-        </Card>
+        <KpiCard
+          label="总错误"
+          value={formatNumber(overall?.errors ?? null)}
+          unit="次"
+          icon={<AlertTriangle className="size-4 text-amber-500" />}
+          subtext={coverageSince !== null ? "来自源库 type=5 错误日志" : "暂无上游错误数据"}
+        />
       </section>
 
       {/* 2. 主表：名称 + 每小时状态条 + uptime / 请求 / 错误 / Top 错误码 */}

@@ -77,6 +77,139 @@ function edgeId(kind: CanvasEdge["kind"], fromId: string, toId: string): string 
   return JSON.stringify([kind, fromId, toId])
 }
 
+const RouteEdgePath = React.memo(function RouteEdgePath({
+  edge,
+  isEdgeActive,
+  isDimmed,
+}: {
+  edge: CanvasEdge
+  isEdgeActive: boolean
+  isDimmed: boolean
+}) {
+  const d = `M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`
+  // 停用渠道或停用规则保持虚线灰显，高亮时也绝不能涂成绿色
+  const isDashed = edge.isDisabled || edge.isRuleDisabled || edge.isUnknown
+  const strokeColor = isEdgeActive
+    ? (isDashed ? "var(--muted-foreground)" : "var(--primary)")
+    : "var(--border)"
+
+  return (
+    <path
+      d={d}
+      fill="none"
+      stroke={strokeColor}
+      strokeWidth={isEdgeActive ? 2.5 : 1.5}
+      strokeDasharray={isDashed ? "4 4" : undefined}
+      className={cn("transition-opacity duration-150", isDimmed ? "opacity-10" : "opacity-90")}
+    />
+  )
+})
+
+const RouteNodeButton = React.memo(function RouteNodeButton({
+  node,
+  columnLabel,
+  isPinned,
+  isNodeActive,
+  isDimmed,
+  dotColorClass,
+  dotTooltip,
+  onTogglePin,
+  onHover,
+}: {
+  node: CanvasNode
+  columnLabel: string
+  isPinned: boolean
+  isNodeActive: boolean
+  isDimmed: boolean
+  dotColorClass?: string
+  dotTooltip?: string
+  onTogglePin: (channelId: number) => void
+  onHover: (nodeId: string | null) => void
+}) {
+  const isChannelDisabled = node.kind === "channel" && node.state === "disabled"
+
+  let icon: React.ReactNode = <Layers className="size-3 text-muted-foreground shrink-0" />
+  if (node.kind === "channel") {
+    icon = <SiteLogo kind="channel" id={node.rawId || 0} label={node.label} size={16} />
+  } else if (node.kind === "account") {
+    icon = node.isSynthetic ? (
+      <HelpCircle className="size-3 text-muted-foreground shrink-0" />
+    ) : (
+      <SiteLogo kind="account" id={node.rawId || ""} label={node.label} size={16} />
+    )
+  } else if (node.kind === "website") {
+    icon = node.isSynthetic ? (
+      <HelpCircle className="size-3 text-muted-foreground shrink-0" />
+    ) : (
+      <Globe className="size-3 text-muted-foreground shrink-0" />
+    )
+  }
+
+  // 边框与高亮样式（停用节点始终保持灰显虚线，严禁刷 primary）
+  let styleClass = "border-border bg-card hover:border-foreground/40 text-foreground"
+  if (isChannelDisabled) {
+    styleClass = isPinned || isNodeActive
+      ? "border-dashed border-muted-foreground ring-2 ring-muted-foreground/30 bg-muted/30 text-muted-foreground"
+      : "border-dashed border-border/80 bg-muted/20 text-muted-foreground hover:border-muted-foreground/50"
+  } else if (isPinned) {
+    styleClass = "ring-2 ring-primary border-primary bg-primary/5 text-foreground font-semibold"
+  } else if (isNodeActive) {
+    styleClass = "border-primary ring-2 ring-primary/20 bg-accent/40 text-foreground font-semibold"
+  }
+
+  return (
+    <button
+      type="button"
+      style={{
+        position: "absolute",
+        left: `${node.x - node.width / 2}px`,
+        top: `${node.y}px`,
+        width: `${node.width}px`,
+        height: `${node.height}px`,
+      }}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (node.kind === "channel" && typeof node.rawId === "number") {
+          onTogglePin(node.rawId)
+        }
+      }}
+      onMouseEnter={() => onHover(node.id)}
+      onMouseLeave={() => onHover(null)}
+      className={cn(
+        "rounded-md border px-2 py-0.5 shadow-2xs flex items-center justify-between text-[12px] text-left transition-all z-10 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        styleClass,
+        isDimmed && "opacity-25",
+        node.isSynthetic && "border-dashed bg-muted/30 text-muted-foreground",
+      )}
+      aria-label={`${columnLabel}: ${node.label}`}
+    >
+      <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
+        {icon}
+        <span className="truncate font-medium" title={node.subLabel ? `${node.label} (${node.subLabel})` : node.label}>
+          {node.label}
+        </span>
+      </div>
+
+      {node.kind === "channel" && dotColorClass && (
+        <div className="flex items-center gap-1.5 shrink-0 ml-1">
+          <span
+            className={cn("size-2 rounded-full shrink-0 cursor-help", dotColorClass)}
+            title={dotTooltip}
+          />
+          {isPinned && (
+            <Pin
+              className={cn(
+                "size-3 shrink-0",
+                isChannelDisabled ? "text-muted-foreground" : "text-primary",
+              )}
+            />
+          )}
+        </div>
+      )}
+    </button>
+  )
+})
+
 function channelAccountNodeIds(channel: RouteChannel): string[] {
   return channel.account_ids && channel.account_ids.length > 0
     ? channel.account_ids.map((id) => `account:${id}`)
@@ -289,6 +422,10 @@ export function ChannelRoutesView({
   // 渠道锁定 Pin 与悬停状态
   const [pinnedChannelId, setPinnedChannelId] = React.useState<number | null>(null)
   const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null)
+
+  const handleTogglePin = React.useCallback((channelId: number) => {
+    setPinnedChannelId((prev) => (prev === channelId ? null : channelId))
+  }, [])
 
   const handleManualRefresh = React.useCallback(() => {
     if (onRefresh) {
@@ -914,28 +1051,12 @@ export function ChannelRoutesView({
                   {edges.map((edge) => {
                     const isEdgeActive = highlightedElements ? highlightedElements.edgeIds.has(edge.id) : false
                     const isDimmed = highlightedElements !== null && !isEdgeActive
-
-                    const d = `M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`
-
-                    // 停用渠道或停用规则保持虚线灰显，高亮时也绝不能涂成绿色
-                    const isDashed = edge.isDisabled || edge.isRuleDisabled || edge.isUnknown
-
-                    let strokeColor = "var(--border)"
-                    if (isEdgeActive) {
-                      strokeColor = isDashed ? "var(--muted-foreground)" : "var(--primary)"
-                    } else if (isDashed) {
-                      strokeColor = "var(--border)"
-                    }
-
                     return (
-                      <path
+                      <RouteEdgePath
                         key={edge.id}
-                        d={d}
-                        fill="none"
-                        stroke={strokeColor}
-                        strokeWidth={isEdgeActive ? 2.5 : 1.5}
-                        strokeDasharray={isDashed ? "4 4" : undefined}
-                        className={cn("transition-opacity duration-150", isDimmed ? "opacity-10" : "opacity-90")}
+                        edge={edge}
+                        isEdgeActive={isEdgeActive}
+                        isDimmed={isDimmed}
                       />
                     )
                   })}
@@ -946,92 +1067,21 @@ export function ChannelRoutesView({
                   const isPinned = node.kind === "channel" && pinnedChannelId === node.rawId
                   const isNodeActive = highlightedElements ? highlightedElements.nodeIds.has(node.id) : false
                   const isDimmed = highlightedElements !== null && !isNodeActive && !isPinned
-
-                  const isChannelDisabled = node.kind === "channel" && node.state === "disabled"
                   const dotInfo = node.channelData ? getChannelDotInfo(node.channelData) : null
-
-                  let icon: React.ReactNode = <Layers className="size-3 text-muted-foreground shrink-0" />
-                  if (node.kind === "channel") {
-                    icon = <SiteLogo kind="channel" id={node.rawId || 0} label={node.label} size={16} />
-                  } else if (node.kind === "account") {
-                    icon = node.isSynthetic ? (
-                      <HelpCircle className="size-3 text-muted-foreground shrink-0" />
-                    ) : (
-                      <SiteLogo kind="account" id={node.rawId || ""} label={node.label} size={16} />
-                    )
-                  } else if (node.kind === "website") {
-                    icon = node.isSynthetic ? (
-                      <HelpCircle className="size-3 text-muted-foreground shrink-0" />
-                    ) : (
-                      <Globe className="size-3 text-muted-foreground shrink-0" />
-                    )
-                  }
-
-                  // 边框与高亮样式（停用节点始终保持灰显虚线，严禁刷 primary）
-                  let styleClass = "border-border bg-card hover:border-foreground/40 text-foreground"
-                  if (isChannelDisabled) {
-                    styleClass = isPinned || isNodeActive
-                      ? "border-dashed border-muted-foreground ring-2 ring-muted-foreground/30 bg-muted/30 text-muted-foreground"
-                      : "border-dashed border-border/80 bg-muted/20 text-muted-foreground hover:border-muted-foreground/50"
-                  } else if (isPinned) {
-                    styleClass = "ring-2 ring-primary border-primary bg-primary/5 text-foreground font-semibold"
-                  } else if (isNodeActive) {
-                    styleClass = "border-primary ring-2 ring-primary/20 bg-accent/40 text-foreground font-semibold"
-                  }
-
+                  const colLabel = COLUMN_CONFIG.find((c) => c.key === node.kind)?.label || ""
                   return (
-                    <button
-                      type="button"
+                    <RouteNodeButton
                       key={node.id}
-                      style={{
-                        position: "absolute",
-                        left: `${node.x - node.width / 2}px`,
-                        top: `${node.y}px`,
-                        width: `${node.width}px`,
-                        height: `${node.height}px`,
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (node.kind === "channel" && typeof node.rawId === "number") {
-                          setPinnedChannelId(isPinned ? null : node.rawId)
-                        }
-                      }}
-                      onMouseEnter={() => setHoveredNodeId(node.id)}
-                      onMouseLeave={() => setHoveredNodeId(null)}
-                      className={cn(
-                        "rounded-md border px-2 py-0.5 shadow-2xs flex items-center justify-between text-[12px] text-left transition-all z-10 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        styleClass,
-                        isDimmed && "opacity-25",
-                        node.isSynthetic && "border-dashed bg-muted/30 text-muted-foreground"
-                      )}
-                      aria-label={`${COLUMN_CONFIG.find((c) => c.key === node.kind)?.label || ""}: ${node.label}`}
-                    >
-                      <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
-                        {icon}
-                        <span className="truncate font-medium" title={node.subLabel ? `${node.label} (${node.subLabel})` : node.label}>
-                          {node.label}
-                        </span>
-                      </div>
-
-                      {/* 渠道状态指示 Dot 与锁定状态 */}
-                      {node.kind === "channel" && dotInfo && (
-                        <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                          <span
-                            className={cn("size-2 rounded-full shrink-0 cursor-help", dotInfo.colorClass)}
-                            title={dotInfo.tooltipText}
-                          />
-
-                          {isPinned && (
-                            <Pin
-                              className={cn(
-                                "size-3 shrink-0",
-                                isChannelDisabled ? "text-muted-foreground" : "text-primary"
-                              )}
-                            />
-                          )}
-                        </div>
-                      )}
-                    </button>
+                      node={node}
+                      columnLabel={colLabel}
+                      isPinned={isPinned}
+                      isNodeActive={isNodeActive}
+                      isDimmed={isDimmed}
+                      dotColorClass={dotInfo?.colorClass}
+                      dotTooltip={dotInfo?.tooltipText}
+                      onTogglePin={handleTogglePin}
+                      onHover={setHoveredNodeId}
+                    />
                   )
                 })}
               </div>

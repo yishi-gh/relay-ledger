@@ -100,6 +100,17 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
   let effects = []
   let dirty = true
   let tree
+  let pendingLazyCount = 0
+  const expandLazy = (node) => {
+    if (Array.isArray(node)) return node.map(expandLazy)
+    if (!node || typeof node !== "object") return node
+    if (typeof node.type === "function" && node.type._isLazy) {
+      return expandLazy(node.type(node.props))
+    }
+    const children = node.props?.children
+    if (children === undefined) return node
+    return { ...node, props: { ...node.props, children: expandLazy(children) } }
+  }
   const sameDeps = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
   const react = {
     useState(initial) {
@@ -142,19 +153,27 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
       }
     },
     useContext(context) { return context?._defaultValue },
+    useId() { return "test-id" },
     lazy(loader) {
       let Loaded = null
       let pending = null
-      return function LazyProxy(proxyProps) {
+      function LazyProxy(proxyProps) {
         if (Loaded) return jsx(Loaded, proxyProps)
         if (!pending) {
-          pending = Promise.resolve(loader()).then((mod) => {
-            Loaded = mod?.default ?? mod
-            dirty = true
-          })
+          pendingLazyCount += 1
+          pending = Promise.resolve(loader())
+            .then((mod) => {
+              Loaded = mod?.default ?? mod
+              dirty = true
+            })
+            .finally(() => {
+              pendingLazyCount = Math.max(0, pendingLazyCount - 1)
+            })
         }
         return null
       }
+      LazyProxy._isLazy = true
+      return LazyProxy
     },
   }
   const jsx = (type, props) => ({ type, props })
@@ -296,7 +315,7 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
     const localRequire = (name) => {
       if (name === "react") return react
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" }
-      if (name === "lucide-react" || name === "recharts" || name.startsWith("@/components/")) return ui
+      if (name === "lucide-react" || name.startsWith("@/components/")) return ui
       if (name === "cn") return { cn: (...values) => values.filter(Boolean).join(" ") }
       const target = name.startsWith("@/") ? resolve(root, "src", name.slice(2)) : resolve(dirname(file), name)
       const sourcePath = target.endsWith(".json")
@@ -316,7 +335,7 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
       dirty = false
       hookIndex = 0
       effects = []
-      tree = Component(props)
+      tree = expandLazy(Component(props))
       for (const effect of effects) effect()
     } while (dirty)
     return tree
@@ -347,7 +366,12 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
     await new Promise(setImmediate)
     render()
     await new Promise(setImmediate)
-    return render()
+    render()
+    while (pendingLazyCount > 0) {
+      await new Promise(setImmediate)
+      render()
+    }
+    return tree
   }
   return { load, requests, collectionRequests, failures, held, storage, storageReads, historyCalls, window, timers, render, find, findAll, settle, setCollectionReply(reply) { collectionReply = reply }, setViewReply(reply) { viewReply = reply }, setNow(value) { now = value } }
 }

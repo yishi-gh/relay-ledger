@@ -10,11 +10,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
+import { ComposedSvgChart } from "@/components/charts/composed-svg-chart"
+import { StatusMatrix } from "@/components/charts/status-matrix"
 import {
   Activity,
   AlertCircle,
@@ -24,15 +21,6 @@ import {
   Server,
 } from "lucide-react"
 import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-} from "@/lib/recharts-sized"
-import {
   formatNumber,
   formatTimestampShort,
 } from "@/lib/formatters"
@@ -41,7 +29,6 @@ import {
   fetchErrors,
   fetchHealthz,
   fetchServices,
-  getMockErrors,
   type ErrorsPayload,
   type ServicesPayload,
   type DateRange,
@@ -95,7 +82,6 @@ const SERVICE_STATE_LABEL: Record<string, string> = {
 export function SystemView({
   dateRange,
   timeRange = "24h",
-  previewMode = false,
   lastRefreshTime,
   refreshKey,
   servicesData: propServicesData,
@@ -154,13 +140,11 @@ export function SystemView({
     : errorsRangeKey !== null && errorsSnapshot?.rangeKey !== errorsRangeKey
   const errorsData = propErrorsData !== undefined
     ? propErrorsData
-    : (errorsRangeKey !== null
-        ? errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === errorsRangeKey
-          ? errorsSnapshot.data
-          : null
-        : previewMode && errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === "preview"
-          ? errorsSnapshot.data
-          : null)
+    : (errorsRangeKey !== null &&
+      errorsSnapshot?.status === "ready" &&
+      errorsSnapshot.rangeKey === errorsRangeKey
+        ? errorsSnapshot.data
+        : null)
   const errorsError = propErrorsData !== undefined
     ? externalError
     : (errorsRangeKey !== null &&
@@ -170,45 +154,48 @@ export function SystemView({
         : null)
 
   // 3. /api/healthz 探针状态（优先使用视图返回，仅在用户手动点击探针按钮或缺失初始值时探测，不再常驻 10s 轮询）
-  const [manualHealthOk, setManualHealthOk] = React.useState<boolean | null>(null)
+  const probeScope = `${refreshKey ?? ""}:${propHealthzOk ?? ""}`
+  const [mountMs] = React.useState<number>(() => Date.now())
+  const [manualProbe, setManualProbe] = React.useState<{
+    scope: string
+    ok: boolean
+    checkedAt: number
+  } | null>(null)
   const [checking, setChecking] = React.useState(false)
-  const [lastCheckMs, setLastCheckMs] = React.useState<number>(() => Date.now())
-  const healthOk = manualHealthOk ?? (propHealthzOk ?? null)
+  const activeManualProbe = manualProbe?.scope === probeScope ? manualProbe : null
+  const healthOk = activeManualProbe ? activeManualProbe.ok : (propHealthzOk ?? null)
+  const lastCheckMs = activeManualProbe?.checkedAt ?? lastRefreshTime ?? mountMs
 
   const checkHealth = React.useCallback(async () => {
     setChecking(true)
     try {
       const res = await fetchHealthz()
-      setManualHealthOk(Boolean(res?.ok))
+      setManualProbe({ scope: probeScope, ok: Boolean(res?.ok), checkedAt: Date.now() })
     } catch {
-      setManualHealthOk(false)
+      setManualProbe({ scope: probeScope, ok: false, checkedAt: Date.now() })
     } finally {
       setChecking(false)
-      setLastCheckMs(Date.now())
     }
-  }, [])
+  }, [probeScope])
 
   React.useEffect(() => {
-    if (propHealthzOk !== undefined) {
-      setManualHealthOk(null)
-      setLastCheckMs(Date.now())
-      return
-    }
+    if (propHealthzOk !== undefined) return
     const controller = new AbortController()
     fetchHealthz({ signal: controller.signal })
       .then((res) => {
-        if (!controller.signal.aborted) setManualHealthOk(Boolean(res?.ok))
+        if (!controller.signal.aborted) {
+          setManualProbe({ scope: probeScope, ok: Boolean(res?.ok), checkedAt: Date.now() })
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setManualHealthOk(false)
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLastCheckMs(Date.now())
+        if (!controller.signal.aborted) {
+          setManualProbe({ scope: probeScope, ok: false, checkedAt: Date.now() })
+        }
       })
     return () => {
       controller.abort()
     }
-  }, [propHealthzOk, refreshKey])
+  }, [propHealthzOk, probeScope])
 
   React.useEffect(() => {
     if (propErrorsData !== undefined || !errorsRangeKey) return
@@ -224,11 +211,6 @@ export function SystemView({
         setErrorsSnapshot({ rangeKey: key, status: "ready", data: res, error: null })
       } catch (err) {
         if (controller.signal.aborted) return
-        if (previewMode) {
-          const fallback = getMockErrors(range)
-          setErrorsSnapshot({ rangeKey: key, status: "ready", data: fallback, error: null })
-          return
-        }
         setErrorsSnapshot({
           rangeKey: key,
           status: "error",
@@ -242,7 +224,7 @@ export function SystemView({
     return () => {
       controller.abort()
     }
-  }, [errorsRangeKey, previewMode, propErrorsData])
+  }, [errorsRangeKey, propErrorsData])
 
   const chartData = React.useMemo(() => {
     if (!errorsData?.buckets) return []
@@ -430,35 +412,38 @@ export function SystemView({
                         </TableCell>
 
                         <TableCell className="px-3 py-1 align-middle">
-                          <div className="flex items-center gap-[1px] h-4.5 w-full" style={{ minWidth: `${matrixContentMinPx}px` }} role="img" aria-label={`${svc.label} 运行分时状态`}>
-                            {svc.buckets.map((b, idx) => (
-                              <Tooltip key={b.from ?? idx}>
-                                <TooltipTrigger
-                                  render={
-                                    <span
-                                      className={cn(
-                                        "flex-1 basis-0 h-3.5 rounded-[1px] transition-opacity hover:opacity-80 cursor-pointer",
-                                        bucketMinWidthPx === 3 ? "min-w-[3px]" : "min-w-[2px]",
-                                        b.state === "none" && "shadow-[inset_0_0_0_1px_var(--border)]",
-                                        b.state === "unknown" && "health-pattern-unknown"
-                                      )}
-                                      style={{ backgroundColor: SERVICE_STATE_COLOR[b.state] }}
-                                    />
-                                  }
-                                />
-                                <TooltipContent side="top" sideOffset={4} className="flex flex-col gap-1 text-[12px] max-w-xs z-50">
-                                  <div className="font-semibold text-foreground flex items-center justify-between gap-2">
-                                    <span>{formatTimestampShort(b.from)} - {formatTimestampShort(b.to)}</span>
-                                    <Badge variant="outline" className="text-[11px] h-4.5 px-1 font-medium">
-                                      {SERVICE_STATE_LABEL[b.state] || b.state}
-                                    </Badge>
+                          <div style={{ minWidth: `${matrixContentMinPx}px` }}>
+                            <StatusMatrix
+                              ariaLabel={`${svc.label} 运行分时状态`}
+                              className="h-4.5 gap-[1px]"
+                              cellClassName={cn(
+                                "h-3.5",
+                                bucketMinWidthPx === 3 ? "min-w-[3px]" : "min-w-[2px]"
+                              )}
+                              cells={svc.buckets.map((b, idx) => ({
+                                key: b.from ?? idx,
+                                color: SERVICE_STATE_COLOR[b.state] ?? "transparent",
+                                striped: b.state === "unknown",
+                                bordered: b.state === "none",
+                              }))}
+                              renderTooltip={(idx) => {
+                                const b = svc.buckets[idx]
+                                if (!b) return null
+                                return (
+                                  <div className="flex flex-col gap-1 text-[12px]">
+                                    <div className="font-semibold text-foreground flex items-center justify-between gap-2">
+                                      <span>{formatTimestampShort(b.from)} - {formatTimestampShort(b.to)}</span>
+                                      <Badge variant="outline" className="text-[11px] h-4.5 px-1 font-medium">
+                                        {SERVICE_STATE_LABEL[b.state] || b.state}
+                                      </Badge>
+                                    </div>
+                                    <div className="text-muted-foreground">
+                                      {b.runs === 0 ? "该槽位未运行" : `执行 ${b.runs} 次 · 失败 ${b.failures} · 部分 ${b.partial}`}
+                                    </div>
                                   </div>
-                                  <div className="text-muted-foreground">
-                                    {b.runs === 0 ? "该槽位未运行" : `执行 ${b.runs} 次 · 失败 ${b.failures} · 部分 ${b.partial}`}
-                                  </div>
-                                </TooltipContent>
-                              </Tooltip>
-                            ))}
+                                )
+                              }}
+                            />
                           </div>
                         </TableCell>
                       </TableRow>
@@ -536,53 +521,42 @@ export function SystemView({
                 <span className="text-[13px]">{errorsError ? "入口错误数据暂不可用" : errorsData?.available === false ? "尚未采集入口错误" : "所选区间暂无入口错误"}</span>
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" strokeOpacity={0.6} />
-                  <XAxis
-                    dataKey="displayLabel"
-                    tickLine={false}
-                    axisLine={{ stroke: "var(--border)" }}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  />
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    width={40}
-                    tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                    tickFormatter={(val) => (val >= 1000 ? `${(val / 1000).toFixed(0)}k` : String(val))}
-                  />
-                  <RechartsTooltip cursor={{ fill: "var(--muted)", fillOpacity: 0.35, stroke: "none" }}
-                    content={({ active, payload }) => {
-                      if (!active || !payload || !payload.length) return null
-                      const point = payload[0].payload
-                      return (
-                        <div className="rounded-lg border border-border bg-card p-2.5 text-[12px] leading-[16px] shadow-md space-y-1.5 min-w-[180px]">
-                          <div className="font-medium text-foreground border-b border-border pb-1">
-                            {point.label}
-                          </div>
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-amber-600 dark:text-amber-400">
-                              <span>客户端 4xx:</span>
-                              <span className="font-mono font-semibold tabular-nums">{formatNumber(point.s4xx)}</span>
-                            </div>
-                            <div className="flex items-center justify-between text-rose-600 dark:text-rose-400">
-                              <span>服务端 5xx:</span>
-                              <span className="font-mono font-semibold tabular-nums">{formatNumber(point.s5xx)}</span>
-                            </div>
-                            <div className="flex items-center justify-between text-foreground font-medium pt-1 border-t border-border">
-                              <span>错误总计:</span>
-                              <span className="font-mono font-semibold tabular-nums">{formatNumber(point.total)}</span>
-                            </div>
-                          </div>
-                        </div>
-                      )
-                    }}
-                  />
-                  <Bar dataKey="s4xx" name="4xx 客户端错误" stackId="err" fill="var(--chart-3)" stroke="none" radius={[0, 0, 0, 0]} isAnimationActive={false} />
-                  <Bar dataKey="s5xx" name="5xx 服务端错误" stackId="err" fill="var(--chart-5)" stroke="none" radius={[2, 2, 0, 0]} isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
+              <ComposedSvgChart
+                data={chartData}
+                labelKey="displayLabel"
+                minHeight={160}
+                className="h-full"
+                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+                leftAxis={{
+                  width: 40,
+                  formatter: (val) => (val >= 1000 ? `${(val / 1000).toFixed(0)}k` : String(val)),
+                }}
+                series={[
+                  { key: "s4xx", label: "4xx 客户端错误", type: "bar", axis: "left", stack: "err", color: "var(--chart-3)" },
+                  { key: "s5xx", label: "5xx 服务端错误", type: "bar", axis: "left", stack: "err", color: "var(--chart-5)" },
+                ]}
+                renderTooltip={(point) => (
+                  <div className="space-y-1.5 min-w-[168px]">
+                    <div className="font-medium text-foreground border-b border-border pb-1">
+                      {point.label}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-amber-600 dark:text-amber-400">
+                        <span>客户端 4xx:</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatNumber(point.s4xx)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-rose-600 dark:text-rose-400">
+                        <span>服务端 5xx:</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatNumber(point.s5xx)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-foreground font-medium pt-1 border-t border-border">
+                        <span>错误总计:</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatNumber(point.total)}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              />
             )}
           </div>
         </CardContent>
