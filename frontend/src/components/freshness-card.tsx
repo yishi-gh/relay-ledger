@@ -5,16 +5,23 @@ import { cn } from "@/lib/utils"
 import { formatBeijingClock, formatTimestampShort } from "@/lib/formatters"
 import { getServerSettings } from "@/lib/settings"
 import {
+  computeStaleAccounts,
+  freshnessTone,
+  type StaleAccountInfo,
+  type UpstreamLike,
+} from "@/lib/freshness"
+import {
   QualityBadge,
   QualityEmptyState,
   QualityPanelHeader,
   QualityStatusRow,
 } from "@/components/quality-kit"
 
-export interface UpstreamLike {
-  id?: string
-  name?: string
-  last_sync?: number | null
+export {
+  computeStaleAccounts,
+  freshnessTone,
+  type StaleAccountInfo,
+  type UpstreamLike,
 }
 
 export interface FreshnessCardProps {
@@ -23,17 +30,6 @@ export interface FreshnessCardProps {
   className?: string
   compact?: boolean
   onSelect?: () => void
-}
-
-/** 分钟后按陈旧程度分档：warnMinutes 内正常，dangerMinutes 内告警，超过或缺失即失效/未同步 */
-export function freshnessTone(
-  minutes: number | null | undefined,
-  thresholds = getServerSettings().monitoring.freshness
-): "muted" | "warn" | "bad" {
-  if (minutes == null || !Number.isFinite(minutes)) return "bad"
-  if (minutes <= thresholds.warnMinutes) return "muted"
-  if (minutes <= thresholds.dangerMinutes) return "warn"
-  return "bad"
 }
 
 function formatFreshnessText(minutes: number | null): string {
@@ -56,20 +52,7 @@ export function FreshnessCard({ accounts = [], now, className, compact = false, 
   const clock = now ?? clockFallback
   const thresholds = getServerSettings().monitoring.freshness
 
-  const stale = accounts
-    .map((a) => {
-      const last = typeof a.last_sync === "number" ? a.last_sync : null
-      const diffMs = last ? clock - last : null
-      const minutes = diffMs != null ? Math.max(0, Math.floor(diffMs / 60000)) : null
-      return { id: a.id, name: a.name || a.id || "未知账户", last, minutes }
-    })
-    .filter((a) => a.last == null || (a.minutes != null && a.minutes > thresholds.warnMinutes))
-    .sort((a, b) => {
-      if (a.last == null && b.last == null) return 0
-      if (a.last == null) return -1
-      if (b.last == null) return 1
-      return (b.minutes ?? 0) - (a.minutes ?? 0)
-    })
+  const stale = computeStaleAccounts(accounts, clock, thresholds)
 
   const visible = expanded ? stale : stale.slice(0, 3)
 

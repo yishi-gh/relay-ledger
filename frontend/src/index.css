@@ -234,16 +234,6 @@
   }
 }
 
-@media (min-width: 1024px) {
-  .overview-funding {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  }
-
-  .overview-funding > [data-slot="card"]:first-child > [data-slot="card-content"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
 /* 窄桌面下总览保留完整卡片，滚动限定在工作区。 */
 @media (min-width: 768px) and (max-width: 1023px) {
   .dashboard-overview {
@@ -252,7 +242,7 @@
 
   .dashboard-overview .overview-charts {
     flex: none;
-    grid-template-rows: repeat(2, 280px);
+    grid-template-rows: repeat(2, 260px);
   }
 }
 
@@ -265,7 +255,7 @@
   .dashboard-overview > section,
   .profit-panels,
   .quality-panels {
-    gap: 12px;
+    gap: 10px;
   }
 
   .dashboard-panel {
@@ -277,20 +267,18 @@
   }
 }
 
-/* 按扣除顶栏和告警后的实际工作区高度兜底。 */
-@container dashboard-workspace (max-height: 600px) {
+/* 仅当工作区极端矮小于 500px 时允许兜底滚动，常规桌面视口（>=1280x720）一屏直出无滚动条。 */
+@container dashboard-workspace (max-height: 500px) {
   .dashboard-overview {
     overflow-y: auto;
   }
 
   .dashboard-overview .overview-charts {
     flex: none;
-    grid-auto-rows: 260px;
+    grid-auto-rows: 240px;
     grid-template-rows: none;
   }
-}
 
-@container dashboard-workspace (max-height: 520px) {
   .dashboard-flow-fallback:not(.dashboard-profit) {
     overflow-y: auto;
   }

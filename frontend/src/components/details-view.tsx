@@ -1,7 +1,6 @@
 import * as React from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
   Table,
   TableBody,
@@ -297,9 +296,7 @@ export interface DetailsViewProps {
   groups: GroupRowData[]
   statusData?: StatusPayload | null
   dateRange?: DateRange | null
-  initialLevel?: DetailLevel
   fixedLevel?: DetailLevel
-  onLevelChange?: (level: DetailLevel) => void
 }
 
 export function DetailsView({
@@ -308,24 +305,9 @@ export function DetailsView({
   groups,
   statusData,
   dateRange,
-  initialLevel = "channel",
-  fixedLevel,
-  onLevelChange,
+  fixedLevel = "channel",
 }: DetailsViewProps) {
-  const [internalLevel, setInternalLevel] = React.useState<DetailLevel>(fixedLevel ?? initialLevel)
-  const level: DetailLevel = fixedLevel ?? internalLevel
-
-  const [prevInitialLevel, setPrevInitialLevel] = React.useState(initialLevel)
-  if (prevInitialLevel !== initialLevel && !fixedLevel) {
-    setPrevInitialLevel(initialLevel)
-    setInternalLevel(initialLevel)
-  }
-
-  const handleLevelChange = (newLevel: DetailLevel) => {
-    if (fixedLevel) return
-    setInternalLevel(newLevel)
-    onLevelChange?.(newLevel)
-  }
+  const level: DetailLevel = fixedLevel
 
   const [channelsVisibleKeys, setChannelsVisibleKeys] = React.useState<string[]>(
     () => loadVisibleKeys(CHANNELS_STORAGE_KEY, CHANNELS_ALL_COLUMNS, CHANNELS_DEFAULT_KEYS, "channel")
@@ -537,34 +519,6 @@ export function DetailsView({
             <CardTitle className="text-[15px] leading-[22px] font-medium text-foreground">
               {pageTitle}
             </CardTitle>
-
-            {!fixedLevel && (
-              <ToggleGroup
-                value={[level]}
-                onValueChange={(vals) => {
-                  const val = vals?.[0]
-                  if (val === "channel" || val === "group") {
-                    handleLevelChange(val)
-                  }
-                }}
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-              >
-                <ToggleGroupItem
-                  value="channel"
-                  className="text-[12px] leading-[16px] px-2.5 h-6.5 font-medium cursor-pointer"
-                >
-                  渠道
-                </ToggleGroupItem>
-                <ToggleGroupItem
-                  value="group"
-                  className="text-[12px] leading-[16px] px-2.5 h-6.5 font-medium cursor-pointer"
-                >
-                  分组
-                </ToggleGroupItem>
-              </ToggleGroup>
-            )}
 
             <Badge variant="secondary" className="text-[12px] leading-[16px] h-5 px-1.5 font-medium tabular-nums">
               {level === "channel" ? `${sortedChannels.length} 个渠道` : `${sortedGroups.length} 个分组`}

@@ -772,11 +772,12 @@ test("总览渠道占比支持悬停明细，新鲜度压缩为未同步计数",
   r.render()
   const cardTitles = r.findAll("CardTitle")
   for (const title of ["核算覆盖", "渠道占比"]) {
-    assert.ok(cardTitles.some((props) => props.children === title && props.className.includes("text-[16px]")))
+    assert.ok(cardTitles.some((props) => props.children === title && props.className.includes("text-[14px]")))
   }
   assert.equal(r.findAll("aside").some((props) => props["aria-label"] === "售出结构图例"), false)
-  const chartContents = r.findAll("CardContent").filter((props) => props.className.includes("min-h-[220px] md:min-h-0"))
+  const chartContents = r.findAll("CardContent").filter((props) => props.className.includes("min-h-[180px] md:min-h-0"))
   assert.equal(chartContents.length, 2)
+  assert.match(r.find("div").className, /md:overflow-hidden/)
   assert.ok(r.findAll("TooltipContent").some((props) => {
     const text = textContent(props.children)
     return text.includes("渠道甲") && text.includes("$75.00") && text.includes("75.0%")

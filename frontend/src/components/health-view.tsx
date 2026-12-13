@@ -1,7 +1,6 @@
 import * as React from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
   Table,
   TableBody,
@@ -55,10 +54,8 @@ export function formatUptime(value: number | null): string {
 export interface HealthViewProps {
   timeRange: RangeType
   dateRange?: DateRange | null
-  initialLevel?: StatusLevel
   fixedLevel?: StatusLevel
   embedded?: boolean
-  onLevelChange?: (level: StatusLevel) => void
   previewMode?: boolean
   statusData?: StatusPayload | null
   externalLoading?: boolean
@@ -68,34 +65,18 @@ export interface HealthViewProps {
 export function HealthView({
   timeRange,
   dateRange,
-  initialLevel = "channel",
-  fixedLevel,
+  fixedLevel = "channel",
   embedded = false,
-  onLevelChange,
   statusData,
   externalLoading = false,
   externalError = null,
 }: HealthViewProps) {
   const { server, revision } = useSettings()
-  const [internalLevel, setInternalLevel] = React.useState<StatusLevel>(fixedLevel ?? initialLevel)
   const [localData, setLocalData] = React.useState<StatusPayload | null>(null)
   const [localNotReady, setLocalNotReady] = React.useState(false)
   const [localFetchError, setLocalFetchError] = React.useState<string | null>(null)
 
-  const level: StatusLevel = fixedLevel ?? internalLevel
-
-  // 同步外部 initialLevel 变更（仅未固定时）
-  const [prevInitialLevel, setPrevInitialLevel] = React.useState(initialLevel)
-  if (prevInitialLevel !== initialLevel && !fixedLevel) {
-    setPrevInitialLevel(initialLevel)
-    setInternalLevel(initialLevel)
-  }
-
-  const handleLevelChange = (newLevel: StatusLevel) => {
-    if (fixedLevel) return
-    setInternalLevel(newLevel)
-    onLevelChange?.(newLevel)
-  }
+  const level: StatusLevel = fixedLevel
 
   const bucketSize: StatusBucketSize = timeRange === "7d" || (timeRange === "custom" && dateRange != null && dateRange.to - dateRange.from > 36 * 3600000) ? "1h" : "15m"
 
@@ -524,7 +505,7 @@ export function HealthView({
         <CardHeader className="p-0 pb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 space-y-0 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <CardTitle className="text-[16px] leading-[24px] font-medium text-foreground whitespace-nowrap">
-              渠道健康
+              {level === "channel" ? "渠道健康" : "分组健康"}
             </CardTitle>
             <Badge
               variant="secondary"
@@ -542,30 +523,6 @@ export function HealthView({
               <span className="hidden md:inline text-[12px] leading-[16px] text-muted-foreground">
                 错误数据自 {formatBeijingShort(coverageSince)} 起
               </span>
-            )}
-            {!fixedLevel && (
-              <ToggleGroup
-                value={[level]}
-                onValueChange={(vals) => {
-                  const val = vals?.[0]
-                  if (val === "channel" || val === "group") {
-                    handleLevelChange(val as StatusLevel)
-                  }
-                }}
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-              >
-                <ToggleGroupItem
-                  value="channel"
-                  className="text-[12px] leading-[16px] px-3 h-7.5"
-                >
-                  渠道
-                </ToggleGroupItem>
-                <ToggleGroupItem value="group" className="text-[12px] leading-[16px] px-3 h-7.5">
-                  分组
-                </ToggleGroupItem>
-              </ToggleGroup>
             )}
           </div>
         </CardHeader>

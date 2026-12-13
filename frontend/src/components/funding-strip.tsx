@@ -16,6 +16,7 @@ interface FundingStripProps {
   now?: number
   className?: string
   compactFreshness?: boolean
+  summaryOnly?: boolean
   onNavigateFreshness?: () => void
 }
 
@@ -27,6 +28,7 @@ function Metric({
   tone,
   secondaryValue,
   secondaryTitle,
+  compact = false,
 }: {
   label: string
   value: string
@@ -35,16 +37,18 @@ function Metric({
   tone?: "warn" | "bad"
   secondaryValue?: string
   secondaryTitle?: string
+  compact?: boolean
 }) {
   return (
-    <div className="flex flex-col gap-1 min-w-0">
+    <div className={cn("flex flex-col min-w-0", compact ? "gap-0.5" : "gap-1")}>
       <span className="text-[12px] leading-[16px] text-muted-foreground truncate">
         {label}
       </span>
-      <div className="flex min-w-0 items-baseline gap-2">
+      <div className="flex min-w-0 items-baseline gap-1.5">
         <span
           className={cn(
-            "shrink-0 text-[20px] leading-[24px] font-semibold font-mono tabular-nums whitespace-nowrap",
+            "shrink-0 font-semibold font-mono tabular-nums whitespace-nowrap",
+            compact ? "text-[17px] leading-[22px]" : "text-[20px] leading-[24px]",
             tone === "bad"
               ? "text-destructive"
               : tone === "warn"
@@ -56,7 +60,10 @@ function Metric({
         </span>
         {secondaryValue ? (
           <span
-            className="min-w-0 truncate text-[14px] leading-[20px] font-medium text-foreground/80"
+            className={cn(
+              "min-w-0 truncate font-medium text-foreground/80",
+              compact ? "text-[12px] leading-[16px]" : "text-[14px] leading-[20px]"
+            )}
             title={secondaryTitle ?? secondaryValue}
           >
             {secondaryValue}
@@ -65,7 +72,7 @@ function Metric({
       </div>
       {hint ? (
         <span
-          className="text-[12px] leading-[16px] text-muted-foreground truncate"
+          className="text-[11px] leading-[14px] text-muted-foreground truncate"
           title={hintTitle ?? hint}
         >
           {hint}
@@ -81,6 +88,7 @@ export function FundingStrip({
   now,
   className,
   compactFreshness = false,
+  summaryOnly = false,
   onNavigateFreshness,
 }: FundingStripProps) {
   const total = capital?.total
@@ -105,32 +113,49 @@ export function FundingStrip({
       ? "warn"
       : undefined
 
+  const metricsCard = (
+    <Card className={cn("gap-0 py-0 shadow-xs flex flex-col justify-center", summaryOnly && className)}>
+      <CardContent
+        className={cn(
+          "grid grid-cols-2 items-start",
+          summaryOnly ? "p-3 gap-2.5 sm:grid-cols-4" : "p-3.5 gap-3 xl:grid-cols-4"
+        )}
+      >
+        <Metric
+          label="上游总余额"
+          value={formatCurrency(total?.balance ?? null)}
+          compact={summaryOnly}
+        />
+        <Metric
+          label="7 日日均成本"
+          value={formatCurrency(total?.daily_avg_7d ?? null)}
+          compact={summaryOnly}
+        />
+        <Metric
+          label="最早预计耗尽"
+          value={runway == null ? "—" : `${runway.toFixed(1)} 天`}
+          hint={runway == null ? "缺余额或成本" : undefined}
+          secondaryValue={shortest?.name}
+          secondaryTitle={shortest ? `${shortest.name}：最先耗尽，余额 ÷ 日均成本` : undefined}
+          tone={runwayTone}
+          compact={summaryOnly}
+        />
+        <Metric
+          label="区间充值"
+          value={formatCurrency(total?.credits_range ?? null)}
+          compact={summaryOnly}
+        />
+      </CardContent>
+    </Card>
+  )
+
+  if (summaryOnly) {
+    return metricsCard
+  }
+
   return (
     <section className={cn("grid grid-cols-1 xl:grid-cols-[2fr_1fr] gap-4 shrink-0", className)}>
-      <Card className="gap-0 py-0 shadow-xs">
-        <CardContent className="p-3.5 grid grid-cols-2 xl:grid-cols-4 gap-3 items-start">
-          <Metric
-            label="上游总余额"
-            value={formatCurrency(total?.balance ?? null)}
-          />
-          <Metric
-            label="7 日日均成本"
-            value={formatCurrency(total?.daily_avg_7d ?? null)}
-          />
-          <Metric
-            label="最早预计耗尽"
-            value={runway == null ? "—" : `${runway.toFixed(1)} 天`}
-            hint={runway == null ? "缺余额或成本" : undefined}
-            secondaryValue={shortest?.name}
-            secondaryTitle={shortest ? `${shortest.name}：最先耗尽，余额 ÷ 日均成本` : undefined}
-            tone={runwayTone}
-          />
-          <Metric
-            label="区间充值"
-            value={formatCurrency(total?.credits_range ?? null)}
-          />
-        </CardContent>
-      </Card>
+      {metricsCard}
 
       <FreshnessCard
         accounts={accounts}

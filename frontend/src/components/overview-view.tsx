@@ -1,5 +1,7 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { FundingStrip } from "@/components/funding-strip"
+import { computeStaleAccounts } from "@/lib/freshness"
+import { KpiCard } from "@/components/kpi-card"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -15,7 +17,9 @@ import {
   Cpu,
   Percent,
   HelpCircle,
+  ChevronRight,
 } from "lucide-react"
+import { cn } from "@/lib/utils"
 import {
   formatCurrency,
   formatNumber,
@@ -104,6 +108,11 @@ export function OverviewView({
     ],
     []
   )
+  const [clockMs] = useState(() => Date.now())
+  const staleAccounts = useMemo(
+    () => computeStaleAccounts(accounts ?? [], clockMs),
+    [accounts, clockMs]
+  )
   const ledgerAccounts = profitData?.sites.filter((site) => site.kind !== "external")
   const coveredAccounts = ledgerAccounts?.filter((site) => site.status === "complete").length
   const missingAccounts = profitData ? profitData.quality?.accounts_missing_balance?.length ?? 0 : undefined
@@ -123,171 +132,173 @@ export function OverviewView({
     : []
 
   return (
-    <div className="dashboard-view dashboard-overview dashboard-flow-fallback flex-1 min-h-0 min-w-0 flex flex-col gap-4 md:overflow-y-auto">
+    <div className="dashboard-view dashboard-overview flex-1 min-h-0 min-w-0 flex flex-col gap-3 md:h-full md:overflow-hidden">
       {/* 1. KPI 分层：主卡 + 3 张辅卡 (紧凑行, shrink-0) */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-stretch shrink-0">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-stretch shrink-0">
         {/* 主卡：本站售出 */}
-        <Card className="col-span-1 sm:col-span-2 lg:col-span-2 h-auto lg:h-full gap-0 py-0 shadow-xs flex flex-col">
-          <CardHeader className="px-3.5 pt-3.5 pb-0 flex flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-[14px] leading-[20px] font-normal text-muted-foreground">
+        <Card className="col-span-1 sm:col-span-2 lg:col-span-2 h-auto lg:h-full gap-0 p-3 shadow-xs flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2 text-muted-foreground leading-none">
+            <span className="text-[12px] md:text-[13px] font-medium text-muted-foreground">
               本站售出
-            </CardTitle>
+            </span>
             <DollarSign className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent className="px-3.5 pb-3.5 pt-2 flex-1 flex flex-col">
-            <div>
-              <div className="text-[24px] leading-[36px] font-semibold font-mono tracking-tight text-foreground tabular-nums whitespace-nowrap">
-                {formatCurrency(kpiData.revenue)}
-              </div>
-            </div>
+          </div>
+          <div className="mt-1.5 text-[22px] leading-[28px] font-semibold font-mono tracking-tight text-foreground tabular-nums whitespace-nowrap">
+            {formatCurrency(kpiData.revenue)}
+          </div>
 
-            {/* 下方一行 3 个次级指标 */}
-            <div className="pt-2 mt-2 border-t border-border/60">
-              <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-[12px] leading-[16px] text-muted-foreground truncate">上游成本</div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[16px] leading-[24px] font-semibold font-mono tabular-nums text-foreground whitespace-nowrap">
-                      {formatCurrency(kpiData.upstreamCost)}
-                    </span>
-                    {kpiData.upstreamCost == null && (
-                      <Badge
-                        variant="outline"
-                        className="text-[12px] leading-[16px] h-5 px-1.5 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
-                      >
-                        缺快照
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-[12px] leading-[16px] text-muted-foreground truncate">经营利润</div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[16px] leading-[24px] font-semibold font-mono tabular-nums text-foreground whitespace-nowrap">
-                      {formatCurrency(kpiData.profit)}
-                    </span>
-                    {kpiData.profit == null && (
-                      <Badge
-                        variant="outline"
-                        className="text-[12px] leading-[16px] h-5 px-1.5 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
-                      >
-                        缺快照
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-0.5 min-w-0">
-                  <div
-                    className="text-[12px] leading-[16px] text-muted-foreground truncate cursor-help"
-                    title="按可核算售出计算，不含缺快照或外部账户"
+          {/* 下方一行 3 个次级指标 */}
+          <div className="pt-1.5 mt-1.5 border-t border-border/60 grid grid-cols-3 gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] leading-[14px] text-muted-foreground truncate">上游成本</div>
+              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                <span className="text-[14px] leading-[18px] font-semibold font-mono tabular-nums text-foreground whitespace-nowrap">
+                  {formatCurrency(kpiData.upstreamCost)}
+                </span>
+                {kpiData.upstreamCost == null && (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] leading-[14px] h-4 px-1 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
                   >
-                    毛利率
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span
-                      className="text-[16px] leading-[24px] font-semibold font-mono tabular-nums text-foreground cursor-help whitespace-nowrap"
-                      title="按可核算售出计算，不含缺快照或外部账户"
-                    >
-                      {formatPercent(kpiData.margin)}
-                    </span>
-                    {kpiData.margin == null && (
-                      <Badge
-                        variant="outline"
-                        className="text-[12px] leading-[16px] h-5 px-1.5 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
-                      >
-                        缺快照
-                      </Badge>
-                    )}
-                  </div>
-                </div>
+                    缺快照
+                  </Badge>
+                )}
               </div>
-
             </div>
-          </CardContent>
+
+            <div className="min-w-0">
+              <div className="text-[11px] leading-[14px] text-muted-foreground truncate">经营利润</div>
+              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                <span className="text-[14px] leading-[18px] font-semibold font-mono tabular-nums text-foreground whitespace-nowrap">
+                  {formatCurrency(kpiData.profit)}
+                </span>
+                {kpiData.profit == null && (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] leading-[14px] h-4 px-1 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
+                  >
+                    缺快照
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            <div className="min-w-0">
+              <div
+                className="text-[11px] leading-[14px] text-muted-foreground truncate cursor-help"
+                title="按可核算售出计算，不含缺快照或外部账户"
+              >
+                毛利率
+              </div>
+              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                <span
+                  className="text-[14px] leading-[18px] font-semibold font-mono tabular-nums text-foreground cursor-help whitespace-nowrap"
+                  title="按可核算售出计算，不含缺快照或外部账户"
+                >
+                  {formatPercent(kpiData.margin)}
+                </span>
+                {kpiData.margin == null && (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] leading-[14px] h-4 px-1 py-0 font-medium text-muted-foreground inline-flex items-center shrink-0"
+                  >
+                    缺快照
+                  </Badge>
+                )}
+              </div>
+            </div>
+          </div>
         </Card>
 
         {/* 辅卡 1: 请求数 */}
-        <Card data-slot="kpi-aux-card" className="col-span-1 sm:col-span-1 xl:col-span-1 h-auto xl:h-full gap-0 py-0 shadow-xs flex flex-col">
-          <CardHeader className="px-3.5 pt-3.5 pb-0 flex flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-[14px] leading-[20px] font-normal text-muted-foreground">
-              请求数
-            </CardTitle>
-            <Activity className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent className="px-3.5 pb-3.5 pt-2 flex-1 flex flex-col gap-2">
-            <div>
-              <div className="text-[24px] leading-[36px] font-semibold font-mono tracking-tight text-foreground tabular-nums whitespace-nowrap">
-                {formatNumber(kpiData.requests)}
-              </div>
-            </div>
-            <Sparkline values={trafficChartData.map((point) => point.requests)} width={200} height={34} stroke="var(--chart-1)" className="mt-auto h-9 w-full" />
-          </CardContent>
-        </Card>
+        <KpiCard
+          compact
+          className="col-span-1 h-auto lg:h-full"
+          label="请求数"
+          value={formatNumber(kpiData.requests)}
+          icon={<Activity className="size-4 text-muted-foreground" />}
+          footer={
+            <Sparkline
+              values={trafficChartData.map((point) => point.requests)}
+              width={180}
+              height={22}
+              stroke="var(--chart-1)"
+              className="w-full h-5"
+            />
+          }
+        />
 
         {/* 辅卡 2: Token */}
-        <Card data-slot="kpi-aux-card" className="col-span-1 sm:col-span-1 xl:col-span-1 h-auto xl:h-full gap-0 py-0 shadow-xs flex flex-col">
-          <CardHeader className="px-3.5 pt-3.5 pb-0 flex flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-[14px] leading-[20px] font-normal text-muted-foreground">
-              Token 消耗
-            </CardTitle>
-            <Cpu className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent className="px-3.5 pb-3.5 pt-2 flex-1 flex flex-col gap-2">
-            <div>
-              <div className="text-[24px] leading-[36px] font-semibold font-mono tracking-tight text-foreground tabular-nums whitespace-nowrap">
-                {formatTokens(kpiData.tokens)}
-              </div>
-            </div>
-            <Sparkline values={trafficChartData.map((point) => point.tokens)} width={200} height={34} stroke="var(--chart-2)" className="mt-auto h-9 w-full" />
-          </CardContent>
-        </Card>
+        <KpiCard
+          compact
+          className="col-span-1 h-auto lg:h-full"
+          label="Token 消耗"
+          value={formatTokens(kpiData.tokens)}
+          icon={<Cpu className="size-4 text-muted-foreground" />}
+          footer={
+            <Sparkline
+              values={trafficChartData.map((point) => point.tokens)}
+              width={180}
+              height={22}
+              stroke="var(--chart-2)"
+              className="w-full h-5"
+            />
+          }
+        />
 
         {/* 辅卡 3: 缓存率 */}
-        <Card data-slot="kpi-aux-card" className="col-span-1 sm:col-span-2 lg:col-span-1 h-auto lg:h-full gap-0 py-0 shadow-xs flex flex-col">
-          <CardHeader className="px-3.5 pt-3.5 pb-0 flex flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-1">
-              <CardTitle className="text-[14px] leading-[20px] font-normal text-muted-foreground">
-                缓存率
-              </CardTitle>
+        <KpiCard
+          compact
+          className="col-span-1 sm:col-span-2 lg:col-span-1 h-auto lg:h-full"
+          label="缓存率"
+          value={formatPercent(kpiData.cacheRate)}
+          title={kpiData.isCache7d ? "24 小时窗口暂无独立缓存统计，当前引用近 7 天整体缓存率" : undefined}
+          icon={
+            <span className="inline-flex items-center gap-1">
               {kpiData.isCache7d && (
                 <Tooltip>
                   <TooltipTrigger render={<HelpCircle className="size-3.5 text-muted-foreground cursor-pointer" />} />
                   <TooltipContent>24 小时窗口暂无独立缓存统计，当前引用近 7 天整体缓存率</TooltipContent>
                 </Tooltip>
               )}
-            </div>
-            <Percent className="size-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent className="px-3.5 pb-3.5 pt-2 flex-1 flex flex-col gap-2">
-            <div>
-              <div className="text-[24px] leading-[36px] font-semibold font-mono tracking-tight text-foreground tabular-nums whitespace-nowrap">
-                {formatPercent(kpiData.cacheRate)}
-              </div>
-            </div>
-            <Sparkline values={trafficChartData.map((point) => point.cacheRate)} width={200} height={34} stroke="var(--chart-3)" className="mt-auto h-9 w-full" />
-            {kpiData.isCache7d && <span className="text-[12px] text-muted-foreground">近7天缓存率</span>}
-          </CardContent>
-        </Card>
+              <Percent className="size-4 text-muted-foreground" />
+            </span>
+          }
+          footer={
+            <>
+              <Sparkline
+                values={trafficChartData.map((point) => point.cacheRate)}
+                width={180}
+                height={22}
+                stroke="var(--chart-3)"
+                className="w-full h-5"
+              />
+              {kpiData.isCache7d && (
+                <span className="block text-[11px] leading-[14px] text-muted-foreground mt-0.5">
+                  近7天缓存率
+                </span>
+              )}
+            </>
+          }
+        />
       </section>
 
-      {/* 2. 趋势双卡：桌面 xl 并排保留售出图更宽 (1.6 : 1)，小屏与窄视口自适应上下堆叠 */}
-      <section className="overview-charts grid shrink-0 grid-cols-1 gap-4 md:grow md:basis-0 md:grid-rows-[repeat(2,minmax(260px,1fr))] lg:min-h-[280px] lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:grid-rows-[minmax(280px,1fr)]">
+      {/* 2. 趋势双卡：桌面并排 1.6 : 1 自适应伸缩，占据全部剩余高度 */}
+      <section className="overview-charts grid shrink-0 grid-cols-1 gap-3 md:flex-1 md:min-h-0 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:grid-rows-1">
         {/* 左卡：售出结构 (1.6fr) */}
-        <Card className="dashboard-panel col-span-1 shadow-xs overflow-hidden flex flex-col min-w-0 p-4 gap-0 min-h-[350px] md:min-h-0">
-          <CardHeader className="p-0 pb-2 shrink-0">
-            <CardTitle className="text-[16px] leading-[24px] font-medium text-foreground">
+        <Card className="dashboard-panel col-span-1 shadow-xs overflow-hidden flex flex-col min-w-0 p-3 gap-1.5 min-h-[220px] md:min-h-0">
+          <CardHeader className="p-0 shrink-0">
+            <CardTitle className="text-[15px] leading-[20px] font-medium text-foreground">
               售出结构
             </CardTitle>
           </CardHeader>
 
-          <CardContent className="p-0 pb-2 flex-1 min-h-[220px] md:min-h-0 flex flex-col w-full">
-            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0 flex flex-col">
+          <CardContent className="p-0 flex-1 min-h-[180px] md:min-h-0 flex flex-col w-full">
+            <div className="w-full min-w-0 h-[190px] md:h-auto flex-1 min-h-[140px] md:min-h-0 flex flex-col">
               <ComposedSvgChart
                 data={trendChartData}
                 labelKey="label"
-                minHeight={180}
+                minHeight={140}
                 className="flex-1 min-h-0"
                 margin={{ top: 10, right: 10, left: 4, bottom: 0 }}
                 leftAxis={{ width: 44, formatter: (val) => `$${val}` }}
@@ -344,19 +355,19 @@ export function OverviewView({
         </Card>
 
         {/* 右卡：调用流量 (1fr) */}
-        <Card className="dashboard-panel col-span-1 shadow-xs overflow-hidden flex flex-col min-w-0 p-4 gap-0 min-h-[350px] md:min-h-0">
-          <CardHeader className="p-0 pb-2 shrink-0">
-            <CardTitle className="text-[16px] leading-[24px] font-medium text-foreground">
+        <Card className="dashboard-panel col-span-1 shadow-xs overflow-hidden flex flex-col min-w-0 p-3 gap-1.5 min-h-[220px] md:min-h-0">
+          <CardHeader className="p-0 shrink-0">
+            <CardTitle className="text-[15px] leading-[20px] font-medium text-foreground">
               调用流量
             </CardTitle>
           </CardHeader>
 
-          <CardContent className="p-0 pb-2 flex-1 min-h-[220px] md:min-h-0 flex flex-col w-full">
-            <div className="w-full min-w-0 h-[220px] sm:h-[240px] md:h-auto flex-1 min-h-[200px] md:min-h-0 flex flex-col">
+          <CardContent className="p-0 flex-1 min-h-[180px] md:min-h-0 flex flex-col w-full">
+            <div className="w-full min-w-0 h-[190px] md:h-auto flex-1 min-h-[140px] md:min-h-0 flex flex-col">
               <ComposedSvgChart
                 data={trafficChartData}
                 labelKey="label"
-                minHeight={180}
+                minHeight={140}
                 className="flex-1 min-h-0"
                 margin={{ top: 10, right: 6, left: 0, bottom: 0 }}
                 leftAxis={{
@@ -418,31 +429,47 @@ export function OverviewView({
         </Card>
       </section>
 
-      <FundingStrip
-        capital={capital}
-        accounts={accounts}
-        className="overview-funding"
-        compactFreshness
-        onNavigateFreshness={onNavigateQuality}
-      />
-      <section className="grid shrink-0 grid-cols-1 gap-4 md:grid-cols-2">
-        <Card className="min-w-0 gap-2 p-4 shadow-xs">
-          <CardHeader className="flex flex-row items-center justify-between p-0">
-            <CardTitle className="text-[16px] leading-[24px] font-medium">核算覆盖</CardTitle>
-            <span className="text-[12px] text-muted-foreground">当前区间</span>
+      {/* 3. 单行合并摘要条：资金续航 + 核算覆盖/同步新鲜度 + 渠道占比 */}
+      <section className="grid shrink-0 grid-cols-1 gap-3 lg:grid-cols-12 items-stretch">
+        <FundingStrip
+          capital={capital}
+          accounts={accounts}
+          summaryOnly
+          onNavigateFreshness={onNavigateQuality}
+          className="lg:col-span-6"
+        />
+        <Card className="min-w-0 gap-1.5 p-3 shadow-xs justify-between lg:col-span-3">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 p-0">
+            <CardTitle className="text-[14px] leading-[20px] font-medium">核算覆盖</CardTitle>
+            <button
+              type="button"
+              onClick={onNavigateQuality}
+              disabled={!onNavigateQuality}
+              aria-label={`数据新鲜度：${staleAccounts.length === 0 ? "全部已同步" : `${staleAccounts.length} 个未同步`}`}
+              className={cn(
+                "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+                staleAccounts.length === 0
+                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "bg-destructive/10 text-destructive",
+                onNavigateQuality && "cursor-pointer transition-opacity hover:opacity-80"
+              )}
+            >
+              <span>{staleAccounts.length === 0 ? "全部已同步" : `${staleAccounts.length} 个未同步`}</span>
+              {onNavigateQuality ? <ChevronRight className="size-3" /> : null}
+            </button>
           </CardHeader>
-          <CardContent className="flex flex-wrap items-baseline gap-x-5 gap-y-1 p-0 text-[12px] text-muted-foreground">
-            <span>已核算 <strong className="text-[20px] font-semibold tabular-nums text-foreground">{coveredAccounts ?? "—"}<span className="text-[13px] font-normal text-muted-foreground"> / {ledgerAccounts?.length ?? "—"}</span></strong></span>
-            <span>缺快照 <strong className="tabular-nums text-foreground">{missingAccounts ?? "—"}</strong></span>
-            <span title={collectionErrors?.map((error) => error.reason).join("；")}>采集异常 <strong className={collectionErrors?.length ? "text-destructive" : "text-foreground"}>{quality ? collectionErrors?.length ?? 0 : "—"}</strong></span>
+          <CardContent className="flex flex-wrap items-baseline gap-x-3.5 gap-y-0.5 p-0 text-[12px] text-muted-foreground">
+            <span>已核算 <strong className="text-[16px] font-semibold font-mono tabular-nums text-foreground">{coveredAccounts ?? "—"}<span className="text-[12px] font-normal text-muted-foreground">/{ledgerAccounts?.length ?? "—"}</span></strong></span>
+            <span>缺快照 <strong className="font-mono tabular-nums text-foreground">{missingAccounts ?? "—"}</strong></span>
+            <span title={collectionErrors?.map((error) => error.reason).join("；")}>采集异常 <strong className={cn("font-mono tabular-nums", collectionErrors?.length ? "text-destructive" : "text-foreground")}>{quality ? collectionErrors?.length ?? 0 : "—"}</strong></span>
           </CardContent>
         </Card>
-        <Card className="min-w-0 gap-2 p-4 shadow-xs">
+        <Card className="min-w-0 gap-1.5 p-3 shadow-xs justify-between lg:col-span-3">
           <CardHeader className="flex flex-row items-center justify-between p-0">
-            <CardTitle className="text-[16px] leading-[24px] font-medium">渠道占比</CardTitle>
-            <span className="text-[12px] text-muted-foreground">在售渠道</span>
+            <CardTitle className="text-[14px] leading-[20px] font-medium">渠道占比</CardTitle>
+            <span className="text-[11px] text-muted-foreground">在售渠道</span>
           </CardHeader>
-          <CardContent className="flex min-w-0 flex-col gap-2 p-0">
+          <CardContent className="flex min-w-0 flex-col gap-1.5 p-0">
             {channelSegments.length > 0 ? (
               <>
                 <div
@@ -469,7 +496,7 @@ export function OverviewView({
                     </Tooltip>
                   ))}
                 </div>
-                <div className="flex min-w-0 items-center justify-between gap-3 text-[12px] leading-[16px]">
+                <div className="flex min-w-0 items-center justify-between gap-2 text-[12px] leading-[16px]">
                   <span className="min-w-0 truncate text-muted-foreground">
                     {leadingChannel?.channel_name || (leadingChannel ? `渠道 #${leadingChannel.channel_id}` : "暂无售出")}
                   </span>
@@ -479,7 +506,7 @@ export function OverviewView({
                 </div>
               </>
             ) : (
-              <span className="text-[13px] text-muted-foreground">暂无售出</span>
+              <span className="text-[12px] text-muted-foreground">暂无售出</span>
             )}
           </CardContent>
         </Card>

@@ -48,13 +48,13 @@ function RevenueRing({ items }: { items: RankingItem[] }) {
     return segment
   }) : []
   return (
-    <div className="relative size-28 shrink-0 self-center sm:max-h-full sm:size-[clamp(120px,calc((100dvh-336px)/3),128px)] xl:size-[clamp(120px,calc((100dvh-336px)/3),144px)]" role="img" aria-label={valid ? `前五售出占比 ${formatPercent(topShare)}，其余 ${formatPercent(1 - topShare)}` : "暂无有效售出份额"}>
+    <div className="relative size-20 shrink-0 self-center xl:size-24" role="img" aria-label={valid ? `前五售出占比 ${formatPercent(topShare)}，其余 ${formatPercent(1 - topShare)}` : "暂无有效售出份额"}>
       <svg viewBox="0 0 100 100" className="size-full -rotate-90" aria-hidden="true">
         <circle cx="50" cy="50" r="40" fill="none" stroke="var(--muted)" strokeWidth="18" />
         {segments.map(({ item, share, offset: start, color }) => <circle key={item.key} cx="50" cy="50" r="40" pathLength="100" fill="none" stroke={color} strokeWidth="18" strokeDasharray={`${share * 100} ${100 - share * 100}`} strokeDashoffset={-start * 100}><title>{item.name}：{formatCurrency(item.value)}，{formatPercent(share)}</title></circle>)}
       </svg>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-0.5">
-        <span className="text-[16px] font-semibold tabular-nums sm:text-[18px]">{valid ? formatPercent(topShare) : "—"}</span>
+        <span className="text-[14px] font-semibold tabular-nums xl:text-[16px]">{valid ? formatPercent(topShare) : "—"}</span>
         <span className="text-[10px] text-muted-foreground">前5占比</span>
       </div>
     </div>
@@ -79,10 +79,10 @@ function RankingCard({ title, badge, items, formatValue = formatCurrency, summar
   const ranked = [...items].sort((a, b) => b.value - a.value).slice(0, 5)
   const max = Math.max(...ranked.map((item) => Math.abs(item.value)), 0)
   return (
-    <Card className="min-h-[196px] min-w-0 gap-1.5 p-3 shadow-xs">
+    <Card className="min-h-0 min-w-0 gap-1 p-2.5 shadow-xs">
       <CardHeader className="flex shrink-0 flex-row items-center justify-between gap-2 p-0">
         <div className="flex items-center gap-2">
-          <CardTitle className="text-[15px] font-medium">{title}</CardTitle>
+          <CardTitle className="text-[14px] leading-[20px] font-medium">{title}</CardTitle>
           {badge && <Badge variant="outline" className="text-[11px] text-muted-foreground">{badge}</Badge>}
         </div>
         {summary && <span className="truncate text-[11px] tabular-nums text-muted-foreground" title={summary}>{summary}</span>}
@@ -92,17 +92,17 @@ function RankingCard({ title, badge, items, formatValue = formatCurrency, summar
           <div role="alert" className="m-auto flex max-w-full items-start gap-2 text-[12px] text-destructive"><AlertCircle className="size-4 shrink-0" /><span className="break-words">{error}</span></div>
         ) : ranked.length === 0 ? (
           <div className="m-auto flex items-center gap-2 text-[13px] text-muted-foreground"><Inbox className="size-4" />{empty}</div>
-        ) : <div className="flex min-h-0 flex-1 flex-col gap-3 sm:flex-row">
+        ) : <div className="flex min-h-0 flex-1 flex-col gap-2.5 sm:flex-row">
           {revenueRing && <RevenueRing items={items} />}
-          <div className="grid min-h-[120px] min-w-0 flex-1 auto-rows-fr">
+          <div className="grid min-h-0 min-w-0 flex-1 auto-rows-fr">
           {ranked.map((item, index) => {
           const color = signed ? item.value < 0 ? "var(--chart-5)" : "var(--chart-1)" : rate ? "var(--chart-2)" : `var(--chart-${index + 1})`
           const width = rate ? Math.max(0, Math.min(100, item.value * 100)) : max > 0 ? Math.min(100, Math.abs(item.value) / max * (signed ? 50 : 100)) : 0
           const content = <>
             <span className="w-3 shrink-0 text-left text-[11px] tabular-nums text-muted-foreground">{index + 1}</span>
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex min-w-0 items-center gap-1.5">
-                {item.logo && <SiteLogo kind={item.logo.kind} id={item.logo.id} label={item.name} size={14} />}
+                {item.logo && <SiteLogo kind={item.logo.kind} id={item.logo.id} label={item.name} size={13} />}
                 <span className="truncate text-[12px] leading-4" title={item.name}>{item.name}</span>
               </span>
               <span className="relative h-[3px] w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
@@ -110,17 +110,17 @@ function RankingCard({ title, badge, items, formatValue = formatCurrency, summar
                 <span className="absolute inset-y-0 rounded-full" style={{ width: `${width}%`, left: signed ? `${item.value < 0 ? 50 - width : 50}%` : 0, backgroundColor: color }} />
               </span>
             </span>
-            <span className={cn("w-[84px] shrink-0 truncate text-right text-[13px] font-semibold tabular-nums", signed && item.value < 0 && "text-rose-600 dark:text-rose-400")} title={`${item.value.toLocaleString("en-US", { maximumSignificantDigits: 15 })}${item.share != null ? ` · ${formatPercent(item.share)}` : ""}`}>{formatValue(item.value)}</span>
-            {(item.detail || item.share != null) && <span className={cn("shrink-0 truncate text-right text-[11px] tabular-nums text-muted-foreground", rate ? "w-[68px]" : "w-11")} title={item.detail}>{item.detail ?? formatPercent(item.share)}</span>}
+            <span className={cn("w-[76px] shrink-0 truncate text-right text-[12px] font-semibold font-mono tabular-nums", signed && item.value < 0 && "text-rose-600 dark:text-rose-400")} title={`${item.value.toLocaleString("en-US", { maximumSignificantDigits: 15 })}${item.share != null ? ` · ${formatPercent(item.share)}` : ""}`}>{formatValue(item.value)}</span>
+            {(item.detail || item.share != null) && <span className={cn("shrink-0 truncate text-right text-[11px] font-mono tabular-nums text-muted-foreground", rate ? "w-[60px]" : "w-10")} title={item.detail}>{item.detail ?? formatPercent(item.share)}</span>}
             {onSelect && <ChevronRight className="size-3 shrink-0 text-muted-foreground" />}
           </>
-          return onSelect ? <button key={item.key} type="button" onClick={onSelect} className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">{content}</button>
-            : <div key={item.key} className="flex min-h-6 min-w-0 items-center gap-1.5 px-0.5">{content}</div>
+          return onSelect ? <button key={item.key} type="button" onClick={onSelect} className="flex min-h-5 w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">{content}</button>
+            : <div key={item.key} className="flex min-h-5 min-w-0 items-center gap-1.5 px-0.5">{content}</div>
         })}
           </div>
         </div>}
       </CardContent>
-      <span className="min-h-4 shrink-0 text-[11px] leading-4 text-muted-foreground">{footer ?? (signed ? "正向盈利 · 负向亏损" : rate ? "观测成功率 · 右侧为样本数" : "")}</span>
+      <span className="min-h-3.5 shrink-0 text-[11px] leading-3.5 text-muted-foreground">{footer ?? (signed ? "正向盈利 · 负向亏损" : rate ? "观测成功率 · 右侧为样本数" : "")}</span>
     </Card>
   )
 }
@@ -197,8 +197,8 @@ export function RankView({
   const remaining = (count: number) => count > 5 ? `另有 ${count - 5} 项` : undefined
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pr-1">
-      <div className="grid shrink-0 grid-cols-1 gap-3 lg:min-h-[612px] lg:flex-1 lg:shrink lg:grid-cols-2 lg:grid-rows-[repeat(3,minmax(196px,1fr))]">
+    <div className="dashboard-view flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pr-1 lg:overflow-hidden lg:pr-0">
+      <div className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-2 lg:flex-1 lg:min-h-0 lg:grid-cols-3 lg:grid-rows-2">
         <RankingCard title="渠道售出" items={channelItems} revenueRing summary={revenueSummary(channelItems, "个渠道")} footer={remaining(channelItems.length)} onSelect={onNavigateChannelsDetail} />
         <RankingCard title="分组售出" items={groupItems} revenueRing summary={revenueSummary(groupItems, "个分组")} footer={remaining(groupItems.length)} onSelect={onNavigateGroupsDetail} />
         <RankingCard title="用户售出" items={userItems} revenueRing summary={revenueSummary(userItems, "个用户")} footer={remaining(userItems.length)} />
