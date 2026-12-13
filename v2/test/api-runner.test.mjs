@@ -12,10 +12,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { createApi } from '../lib/api.mjs';
-import { createApiQueryRunner } from '../lib/api-runner.mjs';
+import { createApiQueryRunner, isFastApiRequest } from '../lib/api-runner.mjs';
 import { createCollectionRefreshStore } from '../lib/collection-refresh.mjs';
 import { createRuntimeSettingsStore } from '../lib/runtime-settings.mjs';
-import { createApiCache, createRequestHandler, openSourceDb } from '../server.mjs';
+import { apiCacheKey, createApiCache, createRequestHandler, openSourceDb, respondApiAsync } from '../server.mjs';
 import { openDashboardDb } from '../store/dashboard.mjs';
 import { makeSourceDb, makeTempDir } from './helpers/fixture.mjs';
 
@@ -121,6 +121,7 @@ async function startWorkerServer(t) {
   return {
     base: `http://127.0.0.1:${server.address().port}`,
     range: `from=${recentT - HOUR}&to=${now}`,
+    api,
     cache,
     queryRunner,
   };
@@ -189,4 +190,47 @@ test('相同 key 的并发冷请求在工作线程去重，客户端断开取消
     () => queryRunner.run({ key: 'cancelled-key', pathname: '/api/overview', search: `?${range}`, signal: controller.signal }),
     (err) => err.name === 'AbortError',
   );
+});
+
+test('isFastApiRequest 将轻量视图路由到 fastLane，重聚合保留在 heavyLane', () => {
+  for (const name of ['quality', 'routes', 'settings']) {
+    assert.equal(isFastApiRequest('/api/view', `?name=${name}`), true, `${name} 应走 fastLane`);
+  }
+  for (const name of ['overview', 'profit', 'rank', 'upstreams', 'models', 'system']) {
+    assert.equal(isFastApiRequest('/api/view', `?name=${name}&range=24h`), false, `${name} 应走 heavyLane`);
+  }
+  assert.equal(isFastApiRequest('/api/meta'), true);
+  assert.equal(isFastApiRequest('/api/overview', '?range=24h'), false);
+});
+
+test('在途工作线程查询遭遇客户端超时 abort 后，仍通过 onResolved 写入缓存供重试秒级命中', async (t) => {
+  const { api, cache, queryRunner, range } = await startWorkerServer(t);
+  const url = new URL(`http://localhost/api/view?name=overview&${range}`);
+  const key = apiCacheKey({ api, pathname: '/api/view', url });
+
+  const controller = new AbortController();
+  const inFlight = respondApiAsync({
+    api,
+    cache,
+    pathname: '/api/view',
+    url,
+    queryRunner,
+    signal: controller.signal,
+  });
+  // respondApiAsync 已同步完成 cache.get 后等待 worker（slot.active 已派发）：立即模拟客户端 15 秒超时中止
+  await Promise.resolve();
+  controller.abort();
+
+  await assert.rejects(() => inFlight, (err) => err.name === 'AbortError');
+
+  // 等待工作线程跑完当前查询并回填缓存
+  const deadline = Date.now() + 3000;
+  while (cache.get(key) === null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.notEqual(cache.get(key), null, '已派发的在途查询完成后仍应写入缓存');
+
+  const retry = await respondApiAsync({ api, cache, pathname: '/api/view', url, queryRunner });
+  assert.equal(retry.cache, 'HIT', '用户点击重试应立即命中缓存');
+  assert.ok(JSON.parse(retry.payload).overview.requests > 0);
 });

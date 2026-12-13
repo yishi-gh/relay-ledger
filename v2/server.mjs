@@ -393,9 +393,21 @@ export async function respondApiAsync({
   const key = apiCacheKey({ api, pathname, url, collectionStore, now });
   const hit = cache.get(key);
   if (hit !== null) return { payload: hit, cache: 'HIT' };
-  const payload = await queryRunner.run({ key, pathname, search: url.search, signal });
+  let cachedByCallback = false;
+  const payload = await queryRunner.run({
+    key,
+    pathname,
+    search: url.search,
+    signal,
+    onResolved: (value) => {
+      if (value !== null) {
+        cache.set(key, value);
+        cachedByCallback = true;
+      }
+    },
+  });
   if (payload === null) return null;
-  cache.set(key, payload);
+  if (!cachedByCallback) cache.set(key, payload);
   return { payload, cache: cache.enabled ? 'MISS' : null };
 }
 
@@ -808,7 +820,7 @@ export function createRequestHandler({
 }
 
 /**
- * 首屏预热：只预热与前端默认路由匹配的 `/api/view?name=overview&range=24h` 与 `7d`，
+ * 首屏预热：预热默认路由 `/api/view?name=overview&range=24h`、`7d` 与轻量页 `quality`，
  * 填热进程内缓存并消除首次访问的冷编译/冷页开销；WARMUP=0 关闭。
  */
 export async function warmup({ api, cache, collectionStore, queryRunner }) {
@@ -821,6 +833,7 @@ export async function warmup({ api, cache, collectionStore, queryRunner }) {
     const jobs = [
       ['/api/view', '?name=overview&range=24h'],
       ['/api/view', '?name=overview&range=7d'],
+      ['/api/view', '?name=quality'],
     ];
     let failed = 0;
     for (const [pathname, search] of jobs) {

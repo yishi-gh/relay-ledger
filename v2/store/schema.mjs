@@ -124,6 +124,10 @@ export const DASHBOARD_SCHEMA = [
    )`,
   'CREATE INDEX IF NOT EXISTS idx_job_runs_job_fin ON job_runs(job, finished_at DESC, id DESC)',
   'CREATE INDEX IF NOT EXISTS idx_job_runs_started ON job_runs(started_at)',
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_effective_at ON job_runs(COALESCE(finished_at, started_at, 0) DESC, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_job_effective_at ON job_runs(job, COALESCE(finished_at, started_at, 0) DESC, id DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_started_effective ON job_runs(COALESCE(started_at, finished_at, 0), job, status, finished_at)',
+  'CREATE INDEX IF NOT EXISTS idx_job_runs_job_status_fin ON job_runs(job, status, finished_at)',
 
   // 主动告警的当前状态：同一 key 只保留一行，用于去重、恢复和面板展示。
   `CREATE TABLE IF NOT EXISTS alert_state (

@@ -47,20 +47,20 @@ function missingJobRunsTable(err) {
 }
 
 function latestRuns(db) {
-  const placeholders = JOB_IDS.map(() => '?').join(', ');
   try {
-    const rows = db.prepare(
-      `SELECT job, started_at, finished_at, status FROM (
-         SELECT job, started_at, finished_at, status,
-                ROW_NUMBER() OVER (
-                  PARTITION BY job
-                  ORDER BY COALESCE(finished_at, started_at, 0) DESC, id DESC
-                ) AS rn
-           FROM job_runs
-          WHERE job IN (${placeholders})
-       ) WHERE rn = 1`,
-    ).all(...JOB_IDS);
-    return new Map(rows.map((row) => [row.job, row]));
+    const stmt = db.prepare(
+      `SELECT job, started_at, finished_at, status
+         FROM job_runs
+        WHERE job = ?
+        ORDER BY COALESCE(finished_at, started_at, 0) DESC, id DESC
+        LIMIT 1`,
+    );
+    const map = new Map();
+    for (const jobId of JOB_IDS) {
+      const row = stmt.get(jobId);
+      if (row) map.set(row.job, row);
+    }
+    return map;
   } catch (err) {
     // 只有「还没有 job_runs 表」能当未采集；库关闭/损坏必须向上抛，不能伪装成 unknown
     if (missingJobRunsTable(err)) return new Map();

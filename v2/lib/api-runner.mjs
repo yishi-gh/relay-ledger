@@ -18,6 +18,21 @@ export const FAST_API_ROUTES = new Set([
   '/api/errors',
 ]);
 
+export const FAST_VIEW_NAMES = new Set([
+  'quality',
+  'routes',
+  'settings',
+]);
+
+export function isFastApiRequest(pathname, search = '') {
+  if (FAST_API_ROUTES.has(pathname)) return true;
+  if (pathname === '/api/view' && search) {
+    const name = new URLSearchParams(search).get('name');
+    return Boolean(name && FAST_VIEW_NAMES.has(name));
+  }
+  return false;
+}
+
 function reviveError(errorName, message) {
   if (errorName === 'RangeError') return new RangeError(message);
   if (errorName === 'TypeError') return new TypeError(message);
@@ -59,6 +74,15 @@ function createLane(workerData, concurrency = 1) {
       inFlightByKey.delete(job.key);
       if (msg.ok) {
         const value = msg.notFound ? null : msg.payload;
+        if (!msg.notFound && job.onResolvedCallbacks) {
+          for (const cb of job.onResolvedCallbacks) {
+            try {
+              cb(value);
+            } catch {
+              // 缓存回调异常不得影响等待方响应
+            }
+          }
+        }
         for (const waiter of job.waiters) waiter.resolve(value);
       } else {
         const err = reviveError(msg.errorName, msg.message);
@@ -109,7 +133,7 @@ function createLane(workerData, concurrency = 1) {
     return slots.some((slot) => slot.active === job);
   }
 
-  function run({ key, pathname, search, signal = null }) {
+  function run({ key, pathname, search, signal = null, onResolved = null }) {
     if (closed) return Promise.reject(new Error('查询服务已关闭'));
     if (signal?.aborted) return Promise.reject(createAbortError());
 
@@ -121,9 +145,13 @@ function createLane(workerData, concurrency = 1) {
         pathname,
         search,
         waiters: new Set(),
+        onResolvedCallbacks: new Set(),
       };
       inFlightByKey.set(key, job);
       queue.push(job);
+    }
+    if (typeof onResolved === 'function') {
+      job.onResolvedCallbacks.add(onResolved);
     }
 
     return new Promise((resolve, reject) => {
@@ -185,9 +213,9 @@ export function createApiQueryRunner(workerData, { heavyConcurrency } = {}) {
   const heavyLane = createLane(workerData, heavyConcurrency ?? defaultHeavy);
 
   return {
-    run({ key, pathname, search, signal = null }) {
-      const lane = FAST_API_ROUTES.has(pathname) ? fastLane : heavyLane;
-      return lane.run({ key, pathname, search, signal });
+    run({ key, pathname, search, signal = null, onResolved = null }) {
+      const lane = isFastApiRequest(pathname, search) ? fastLane : heavyLane;
+      return lane.run({ key, pathname, search, signal, onResolved });
     },
     async close() {
       await Promise.allSettled([fastLane.close(), heavyLane.close()]);

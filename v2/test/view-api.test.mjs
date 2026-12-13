@@ -408,6 +408,9 @@ test('HTTP + Worker + warmup() 命中 X-Cache: HIT + API gzip + 静态资源 ETa
       assert.equal(body.meta.site_name, '端到端站点');
       assert.ok(body.overview.requests > 0);
     }
+    const qWarmRes = await fetch(`${base}/api/view?name=quality`);
+    assert.equal(qWarmRes.status, 200);
+    assert.equal(qWarmRes.headers.get('x-cache'), 'HIT', 'warmup 后 quality 应命中缓存');
 
     // 验证非法 /api/view 视图参数通过 HTTP 返回 400
     const badRes = await fetch(`${base}/api/view?name=invalid_view`);
@@ -453,6 +456,130 @@ test('HTTP + Worker + warmup() 命中 X-Cache: HIT + API gzip + 静态资源 ETa
     if (prevWarmup !== undefined) process.env.WARMUP = prevWarmup;
     if (server) await new Promise((resolve) => server.close(resolve));
     if (queryRunner) await queryRunner.close();
+    fix.cleanup();
+  }
+});
+
+test('job_runs 表达式索引消除排序全表扫描（readJobRuns / readLastRun / service-health / errorCoverage）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-job-idx-'));
+  const dashFile = path.join(dir, 'dashboard.db');
+  const db = openDashboardDb(dashFile);
+  try {
+    const ins = db.prepare('INSERT INTO job_runs (job, started_at, finished_at, status, detail) VALUES (?, ?, ?, ?, ?)');
+    for (let i = 0; i < 16; i += 1) {
+      ins.run(i % 2 === 0 ? 'collect-spend' : 'upstream-errors', 1_760_000_000_000 + i * 1000, 1_760_000_000_500 + i * 1000, 'ok', '{}');
+    }
+    db.exec('ANALYZE');
+
+    const plans = [
+      {
+        name: 'readJobRuns',
+        sql: 'SELECT job, started_at, finished_at, status, detail FROM job_runs ORDER BY COALESCE(finished_at, started_at, 0) DESC, id DESC LIMIT 20',
+        expectedIdx: 'idx_job_runs_effective_at',
+        noTempSort: true,
+      },
+      {
+        name: 'readLastRun',
+        sql: "SELECT job, started_at, finished_at, status, detail FROM job_runs WHERE job = 'collect-spend' ORDER BY COALESCE(finished_at, started_at, 0) DESC, id DESC LIMIT 1",
+        expectedIdx: 'idx_job_runs_job_effective_at',
+        noTempSort: true,
+      },
+      {
+        name: 'serviceHealthLatestRun',
+        sql: "SELECT job, started_at, finished_at, status FROM job_runs WHERE job = 'collect-spend' ORDER BY COALESCE(finished_at, started_at, 0) DESC, id DESC LIMIT 1",
+        expectedIdx: 'idx_job_runs_job_effective_at',
+        noTempSort: true,
+      },
+      {
+        name: 'serviceHealthBucketCounts',
+        sql: "SELECT job, COALESCE(started_at, finished_at, 0) AS ts, status, finished_at FROM job_runs WHERE job IN ('collect-spend', 'upstream-errors') AND COALESCE(started_at, finished_at, 0) >= 1760000000000 AND COALESCE(started_at, finished_at, 0) < 1760000100000",
+        expectedIdx: 'idx_job_runs_started_effective',
+        noTempSort: true,
+      },
+      {
+        name: 'errorCoverageLastOk',
+        sql: "SELECT MAX(finished_at) AS t FROM job_runs WHERE job = 'upstream-errors' AND status = 'ok'",
+        expectedIdx: 'idx_job_runs_job_status_fin',
+        noTempSort: true,
+      },
+    ];
+
+    for (const item of plans) {
+      const details = db.prepare(`EXPLAIN QUERY PLAN ${item.sql}`).all().map((row) => row.detail);
+      const joined = details.join(' | ');
+      assert.match(joined, new RegExp(item.expectedIdx), `${item.name} 应命中 ${item.expectedIdx}，实际: ${joined}`);
+      if (item.noTempSort) {
+        assert.doesNotMatch(joined, /TEMP B-TREE FOR ORDER BY/i, `${item.name} 不应产生排序 Temp B-Tree，实际: ${joined}`);
+      }
+    }
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('api.view(quality) 不触碰 agg_hourly/agg_15m_channel，且账户状态与完整口径一致', () => {
+  const anchorNow = Date.parse('2026-10-22T12:34:56+08:00');
+  const { rows } = makeRichRows(anchorNow);
+  const fix = createTempFixture(rows, { withRollup: true });
+  try {
+    const dashWrite = openDashboardDb(fix.dashFile);
+    const maxT = rows.reduce((m, r) => Math.max(m, r.t_ms), 0);
+    const startMs = beijingDayStart(maxT) - 6 * DAY_MS;
+    dashWrite.prepare(
+      'INSERT INTO balance_snapshot (account_id, t_ms, day, balance, source, recorded_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('acc1', startMs, '2026-10-16', 100, 'api', startMs);
+    dashWrite.prepare(
+      'INSERT INTO balance_snapshot (account_id, t_ms, day, balance, source, recorded_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('acc1', maxT, '2026-10-22', 80, 'api', maxT);
+    dashWrite.prepare(
+      'INSERT INTO job_runs (job, started_at, finished_at, status, detail) VALUES (?, ?, ?, ?, ?)',
+    ).run('collect-spend', maxT - 1000, maxT, 'ok', JSON.stringify({ accounts: [] }));
+    dashWrite.close();
+
+    const cfg = {
+      ...DEFAULT_CFG,
+      accounts: [
+        { id: 'acc1', name: '账户一', kind: 'newapi', base_url: 'https://acc1.example', channels: [1, 2], enabled: true },
+        { id: 'acc2', name: '账户二', kind: 'newapi', base_url: 'https://acc2.example', channels: [3], enabled: true },
+      ],
+    };
+
+    const executedSql = [];
+    const rawPrepare = fix.source.prepare.bind(fix.source);
+    fix.source.prepare = (sql) => {
+      executedSql.push(String(sql));
+      return rawPrepare(sql);
+    };
+
+    const api = createApi({
+      source: fix.source,
+      dashboard: fix.dashboard,
+      config: cfg,
+      siteName: 'quality-lite-site',
+      sourceLabel: 'db',
+      now: () => anchorNow,
+    });
+
+    const qualityView = api.view(new URLSearchParams('name=quality'));
+    for (const sql of executedSql) {
+      assert.doesNotMatch(sql, /\bagg_hourly\b|\bagg_hourly_user\b|\bagg_15m_channel\b/i, `quality 视图不应查询物化大表: ${sql}`);
+    }
+
+    const upstreamsView = api.view(new URLSearchParams('name=upstreams&range=7d'));
+    assert.equal(qualityView.accounts.length, upstreamsView.upstreams.accounts.length);
+    for (let i = 0; i < qualityView.accounts.length; i += 1) {
+      const lite = qualityView.accounts[i];
+      const full = upstreamsView.upstreams.accounts[i];
+      assert.equal(lite.id, full.id);
+      assert.equal(lite.name, full.name);
+      assert.equal(lite.status, full.status);
+      assert.equal(lite.reason, full.reason);
+      assert.equal(lite.last_sync, full.last_sync);
+      assert.equal(lite.consumption, full.consumption);
+      assert.deepEqual(lite.last_job, full.last_job);
+    }
+  } finally {
     fix.cleanup();
   }
 });

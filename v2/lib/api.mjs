@@ -900,7 +900,17 @@ export function createApi({
     return (row?.revenue ?? 0) + archiveChannelCost(channels, range);
   }
 
-  function buildAccounts(range, associations, { state = null, preloadedRevenue = null } = {}) {
+  function buildAccounts(
+    range,
+    associations,
+    {
+      state = null,
+      preloadedRevenue = null,
+      includeRevenue = true,
+      includeSpend = true,
+      lastCollect = undefined,
+    } = {},
+  ) {
     const rollup = state ?? rollupState();
     const completeDay = isWholeDayRange(range.from, range.to);
     const nowMs = now();
@@ -933,12 +943,12 @@ export function createApi({
     const today = dayKey(nowMs);
     const rangeFromDay = dayKey(range.from);
     const rangeToDay = dayKey(range.to);
-    const lastCollect = readLastRun(dashboard, 'collect-spend');
+    const lastCollectRun = lastCollect !== undefined ? lastCollect : readLastRun(dashboard, 'collect-spend');
 
     // 一次按 channel_id 汇总区间售出（明细 + 归档），避免按账户逐个查库（N+1）
     const revenueByChannel = preloadedRevenue ? new Map(preloadedRevenue) : new Map();
     const hasAnyChannel = associations.accounts.some((a) => Array.isArray(a.channels) && a.channels.length > 0);
-    if (hasAnyChannel) {
+    if (includeRevenue && hasAnyChannel) {
       if (!preloadedRevenue) {
         const detailMap = queryChannelRevenueMap(source, range, rollup.ready);
         for (const [id, rev] of detailMap) {
@@ -991,12 +1001,14 @@ export function createApi({
           closingFresh: closing ? closing.fresh : false,
           configured: Boolean(a.base_url),
         });
-        const revenue = revenueForChannels(a.channels);
-        const margin = computeMargin({ revenue, consumption: verdict.consumption });
+        const revenue = includeRevenue ? revenueForChannels(a.channels) : 0;
+        const margin = includeRevenue
+          ? computeMargin({ revenue, consumption: verdict.consumption })
+          : { margin: null, marginPct: null };
         const latest = readLatestSnapshot(dashboard, a.id);
-        const todayWindow = readLatestCreditWindow(dashboard, a.id, todayStart);
-        const spendToday = readSpendSum(dashboard, a.id, today, today);
-        const spendRange = readSpendSum(dashboard, a.id, rangeFromDay, rangeToDay);
+        const todayWindow = includeSpend ? readLatestCreditWindow(dashboard, a.id, todayStart) : null;
+        const spendToday = includeSpend ? readSpendSum(dashboard, a.id, today, today) : null;
+        const spendRange = includeSpend ? readSpendSum(dashboard, a.id, rangeFromDay, rangeToDay) : null;
         return {
           id: a.id,
           name: a.name,
@@ -1024,11 +1036,11 @@ export function createApi({
           // 最后同步：最新余额快照时间（毫秒），前端按时间格式化
           last_sync: latest ? latest.t_ms : null,
           last_sync_balance: latest ? { balance: latest.balance, currency: latest.currency } : null,
-          last_job: lastCollect
+          last_job: lastCollectRun
             ? {
-                job: lastCollect.job,
-                finished_at: lastCollect.finished_at,
-                status: lastCollect.status,
+                job: lastCollectRun.job,
+                finished_at: lastCollectRun.finished_at,
+                status: lastCollectRun.status,
               }
             : null,
           unit: a.unit || config.currency,
@@ -1766,9 +1778,9 @@ export function createApi({
    * 最近一轮 collect-spend 的失败账户：解析 job_runs.detail 里 accounts 中 status !== 'ok' 的项。
    * detail 缺失或非法时返回空数组，不影响 /api/quality 的其它字段。
    */
-  function collectErrors() {
+  function collectErrors(lastCollectRun = undefined) {
     try {
-      const run = readLastRun(dashboard, 'collect-spend');
+      const run = lastCollectRun !== undefined ? lastCollectRun : readLastRun(dashboard, 'collect-spend');
       if (!run || typeof run.detail !== 'string' || run.detail === '') return [];
       const detail = JSON.parse(run.detail);
       if (!detail || !Array.isArray(detail.accounts)) return [];
@@ -1813,7 +1825,7 @@ export function createApi({
       status: j.status,
       detail: j.detail,
     }));
-    const lastCollect = readLastRun(dashboard, 'collect-spend');
+    const lastCollect = ctx?.lastCollect !== undefined ? ctx.lastCollect : readLastRun(dashboard, 'collect-spend');
     const threshold = config.upstream?.job_stale_ms ?? 30 * 60 * 1000;
     const lastAt = lastCollect ? lastCollect.finished_at ?? lastCollect.started_at : null;
     const age = typeof lastAt === 'number' ? Math.max(0, now() - lastAt) : null;
@@ -1822,7 +1834,7 @@ export function createApi({
       source_rows: sourceRows,
       error_rows: errorRows,
       job_runs: jobs,
-      collect_errors: collectErrors(),
+      collect_errors: collectErrors(lastCollect),
       alerts: listActiveAlerts(dashboard).map((alert) => ({
         key: alert.alert_key,
         severity: alert.severity,
@@ -2484,10 +2496,16 @@ export function createApi({
         to: maxTBillable ?? nowMs,
       };
       const associations = loadAssociations();
+      const lastCollect = readLastRun(dashboard, 'collect-spend');
       return {
         meta: metaInfo,
-        quality: quality(state),
-        accounts: buildAccounts(qRange, associations, { state }),
+        quality: quality({ state, lastCollect }),
+        accounts: buildAccounts(qRange, associations, {
+          state,
+          includeRevenue: false,
+          includeSpend: false,
+          lastCollect,
+        }),
       };
     }
 
