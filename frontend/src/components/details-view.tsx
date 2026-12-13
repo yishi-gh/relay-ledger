@@ -45,7 +45,7 @@ import { ColPicker, type ColumnItem } from "@/components/col-picker"
 import { HealthView } from "@/components/health-view"
 import { SiteLogo } from "@/components/site-logo"
 import type { ChannelRowData, GroupRowData } from "@/lib/api-types"
-import type { DateRange, RangeType } from "@/lib/api"
+import type { DateRange, RangeType, StatusPayload } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 export type DetailLevel = "channel" | "group"
@@ -295,6 +295,7 @@ export interface DetailsViewProps {
   timeRange: RangeType
   channels: ChannelRowData[]
   groups: GroupRowData[]
+  statusData?: StatusPayload | null
   dateRange?: DateRange | null
   initialLevel?: DetailLevel
   fixedLevel?: DetailLevel
@@ -305,6 +306,7 @@ export function DetailsView({
   timeRange,
   channels,
   groups,
+  statusData,
   dateRange,
   initialLevel = "channel",
   fixedLevel,
@@ -939,6 +941,7 @@ export function DetailsView({
       <HealthView
         timeRange={timeRange}
         dateRange={dateRange ?? null}
+        statusData={statusData}
         embedded
         fixedLevel={level}
       />

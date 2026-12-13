@@ -92,16 +92,24 @@ interface ModelsViewProps {
   timeRange: RangeType
   dateRange: DateRange | null
   previewMode?: boolean
+  modelsData?: ModelsPayload | null
+  loading?: boolean
+  error?: string | null
+  onRetry?: () => void
 }
 
 export function ModelsView({
   timeRange,
   dateRange,
   previewMode = false,
+  modelsData,
+  loading: externalLoading = false,
+  error: externalError = null,
+  onRetry,
 }: ModelsViewProps) {
-  const [data, setData] = React.useState<ModelsPayload | null>(null)
-  const [notReady, setNotReady] = React.useState(false)
-  const [fetchError, setFetchError] = React.useState<string | null>(null)
+  const [localData, setLocalData] = React.useState<ModelsPayload | null>(null)
+  const [localNotReady, setLocalNotReady] = React.useState(false)
+  const [localFetchError, setLocalFetchError] = React.useState<string | null>(null)
   const [visibleKeys, setVisibleKeys] = React.useState<string[]>(getInitialVisibleKeys)
   const [sortState, setSortState] = React.useState<SortState | null>(null)
 
@@ -112,42 +120,50 @@ export function ModelsView({
     setSortState(null)
   }
 
-  // 数据请求
+  // 数据请求（外部 /api/view 已提供时跳过自拉请求）
   React.useEffect(() => {
-    let cancelled = false
+    if (modelsData !== undefined) return
+    const controller = new AbortController()
 
     if (!dateRange) {
       if (previewMode) {
         Promise.resolve().then(() => {
-          if (!cancelled) setData(getMockModels())
+          if (!controller.signal.aborted) setLocalData(getMockModels())
         })
       }
-      return
+      return () => controller.abort()
     }
 
-    void fetchModels(dateRange)
+    void fetchModels(dateRange, { signal: controller.signal })
       .then((res) => {
-        if (cancelled) return
-        setData(res)
-        setNotReady(false)
-        setFetchError(null)
+        if (controller.signal.aborted) return
+        setLocalData(res)
+        setLocalNotReady(false)
+        setLocalFetchError(null)
       })
       .catch((error) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         if (previewMode) {
-          setData(getMockModels())
-          setNotReady(false)
+          setLocalData(getMockModels())
+          setLocalNotReady(false)
         } else {
-          setNotReady(true)
-          setData(null)
-          setFetchError(error instanceof Error ? error.message : String(error))
+          setLocalNotReady(true)
+          setLocalData(null)
+          setLocalFetchError(error instanceof Error ? error.message : String(error))
         }
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [dateRange, previewMode])
+  }, [dateRange, previewMode, modelsData])
+
+  const data = modelsData !== undefined ? modelsData : localData
+  const isLoading = modelsData !== undefined
+    ? Boolean(externalLoading && !data)
+    : (!localNotReady && !localData && !(previewMode && !dateRange))
+  const notReady = modelsData !== undefined ? Boolean(externalError && !data) : localNotReady
+  const fetchError = modelsData !== undefined ? externalError : localFetchError
 
   const handleSort = React.useCallback((key: string) => {
     setSortState((prev) => nextSort(prev, key))
@@ -260,13 +276,26 @@ export function ModelsView({
         </CardHeader>
 
         <CardContent className="p-0 flex flex-col md:flex-1 md:min-h-0">
-          {notReady ? (
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-16 md:py-4 md:flex-1 md:min-h-0 text-center text-[13px] text-muted-foreground">
+              正在加载模型明细…
+            </div>
+          ) : notReady ? (
             <div className="flex flex-col items-center justify-center py-16 md:py-4 md:flex-1 md:min-h-0 md:overflow-auto text-center border border-dashed border-border rounded-lg bg-muted/20">
               <AlertCircle className="size-8 text-muted-foreground mb-2" />
               <span className="text-[14px] leading-[20px] font-medium text-foreground">
                 模型数据暂不可用
               </span>
               {fetchError && <span role="alert" className="mt-1 max-w-full break-words text-[12px] text-destructive">{fetchError}</span>}
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="mt-2 rounded-md border border-border px-2.5 py-1 text-[12px] text-foreground hover:bg-muted/50"
+                >
+                  重试
+                </button>
+              )}
             </div>
           ) : (
             <div

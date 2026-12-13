@@ -1,6 +1,6 @@
-import type { ChannelRowData, GroupRowData, QualityData, UpstreamAccount, UserRowData } from "./api-types"
+import type { ChannelRowData, CollectError, GroupRowData, QualityData, UpstreamAccount, UserRowData } from "./api-types"
 import type { CollectorStatus } from "./settings"
-import { beijingDayStart, DAY_MS, getRangeGranularity, HOUR_MS, validateCustomRange } from "./time-range"
+import { beijingDayStart, DAY_MS, HOUR_MS, validateCustomRange } from "./time-range"
 
 export type RangeType = "24h" | "7d" | "today" | "custom"
 
@@ -200,19 +200,153 @@ export interface UpstreamsPayload {
   archive?: ArchiveInfo
 }
 
-export interface DashboardData {
-  meta: Meta | null
-  range: DateRange | null
-  overview: Overview | null
-  trend: TrendData | null
-  profit: ProfitData | null
-  channels: ChannelsPayload | null
-  groups: GroupsPayload | null
-  users: UsersPayload | null
-  upstreams: UpstreamsPayload | null
-  quality: QualityData | null
-  capital: CapitalPayload | null
-  errors: string[]
+export type ViewName =
+  | "overview"
+  | "profit"
+  | "rank"
+  | "models"
+  | "channels_detail"
+  | "groups_detail"
+  | "upstreams"
+  | "routes"
+  | "quality"
+  | "system"
+  | "settings"
+
+export interface OverviewViewPayload {
+  meta: Meta
+  range: DateRange
+  overview: Overview
+  trend: TrendData
+  profit: ProfitData
+  capital: CapitalPayload
+  accounts_sync: Array<{ id: string; name: string; last_sync: number | null; status: string }>
+  quality_summary: { collect_errors: CollectError[] }
+  channel_shares: { rows: ChannelRowData[] }
+}
+
+export interface ProfitViewPayload {
+  meta: Meta
+  range: DateRange
+  profit: ProfitData
+}
+
+export interface RankViewPayload {
+  meta: Meta
+  range: DateRange
+  channels: ChannelsPayload
+  groups: GroupsPayload
+  users: UsersPayload
+  models: ModelsPayload
+  profit_sites: ProfitSite[]
+  status_channel: StatusPayload
+}
+
+export interface ModelsViewPayload {
+  meta: Meta
+  range: DateRange
+  models: ModelsPayload
+}
+
+export interface ChannelsDetailViewPayload {
+  meta: Meta
+  range: DateRange
+  channels: ChannelsPayload
+  status: StatusPayload
+}
+
+export interface GroupsDetailViewPayload {
+  meta: Meta
+  range: DateRange
+  groups: GroupsPayload
+  status: StatusPayload
+}
+
+export interface UpstreamsViewPayload {
+  meta: Meta
+  range: DateRange
+  upstreams: UpstreamsPayload
+  capital: CapitalPayload
+  profit_sites: ProfitSite[]
+  profit_quality: ProfitQuality | null
+}
+
+export interface RoutesViewPayload {
+  meta: Meta
+  routes: ChannelRoutesPayload
+}
+
+export interface QualityViewPayload {
+  meta: Meta
+  quality: QualityData
+  accounts: UpstreamAccount[]
+}
+
+export interface SystemViewPayload {
+  meta: Meta
+  range: DateRange
+  services: ServicesPayload
+  errors: ErrorsPayload
+  healthz: HealthzPayload
+}
+
+export interface SettingsViewPayload {
+  meta: Meta
+}
+
+export interface ViewPayloadMap {
+  overview: OverviewViewPayload
+  profit: ProfitViewPayload
+  rank: RankViewPayload
+  models: ModelsViewPayload
+  channels_detail: ChannelsDetailViewPayload
+  groups_detail: GroupsDetailViewPayload
+  upstreams: UpstreamsViewPayload
+  routes: RoutesViewPayload
+  quality: QualityViewPayload
+  system: SystemViewPayload
+  settings: SettingsViewPayload
+}
+
+const STATIC_VIEW_NAMES = new Set<ViewName>(["routes", "quality", "settings"])
+
+export function normalizeUsersPayload(payload: UsersPayload | null): UsersPayload | null {
+  if (!payload) return null
+  const totalRevenue = payload.total_revenue ?? 0
+  return {
+    total_revenue: totalRevenue,
+    users: (payload.users ?? []).map((user) => ({
+      ...user,
+      share: totalRevenue > 0 ? (user.revenue ?? 0) / totalRevenue : 0,
+    })),
+  }
+}
+
+export async function fetchView<V extends ViewName>(
+  view: V,
+  rangeType: RangeType,
+  customRange?: DateRange | null,
+  options?: { signal?: AbortSignal },
+): Promise<ViewPayloadMap[V]> {
+  const params: Record<string, string | number> = { name: view }
+  if (!STATIC_VIEW_NAMES.has(view)) {
+    if (rangeType === "custom") {
+      const validated = validateCustomRange(customRange ?? undefined)
+      params.from = validated.from
+      params.to = validated.to
+    } else {
+      params.range = rangeType
+    }
+  }
+  const payload = await fetchJson<ViewPayloadMap[V]>("/api/view", params, options)
+  if (view === "rank") {
+    const rankPayload = payload as RankViewPayload
+    return {
+      ...rankPayload,
+      users: normalizeUsersPayload(rankPayload.users) ?? { users: [], total_revenue: 0 },
+    } as ViewPayloadMap[V]
+  }
+  return payload
 }
 
 export class ApiError extends Error {
@@ -338,108 +472,6 @@ export function computeRange(meta: Meta, rangeType: RangeType, customRange?: Dat
   }
 
   return { from: beijingDayStart(maxT) - 6 * DAY_MS, to: maxT }
-}
-
-function settledValue<T>(result: PromiseSettledResult<T>): T | null {
-  return result.status === "fulfilled" ? result.value : null
-}
-
-export async function loadDashboard(rangeType: RangeType, customRange?: DateRange, now?: number, options?: { signal?: AbortSignal }): Promise<DashboardData> {
-  // 自定义输入先校验，避免损坏的记忆值触发任何接口请求。
-  if (rangeType === "custom") validateCustomRange(customRange, now)
-  let meta: Meta
-  try {
-    meta = await fetchJson<Meta>("/api/meta", undefined, options)
-  } catch (error) {
-    options?.signal?.throwIfAborted()
-    throw new Error(`读取元数据（meta）失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
-  }
-
-  if ((rangeType === "24h" || rangeType === "7d") && (typeof meta.max_t !== "number" || !Number.isFinite(meta.max_t))) {
-    throw new Error("元数据（meta）缺少有效的数据截止时间")
-  }
-
-  const range = computeRange(meta, rangeType, customRange, now)
-  const granularity = getRangeGranularity(rangeType, range)
-  const rangeParams = { from: range.from, to: range.to }
-
-  const [
-    overviewResult,
-    trendResult,
-    profitResult,
-    channelsResult,
-    groupsResult,
-    usersResult,
-    upstreamsResult,
-    qualityResult,
-    capitalResult,
-  ] = await Promise.allSettled([
-    fetchJson<Overview>("/api/overview", rangeParams, options),
-    fetchJson<TrendData>("/api/trend", { ...rangeParams, granularity }, options),
-    fetchJson<ProfitData>("/api/profit", { ...rangeParams, granularity }, options),
-    fetchJson<ChannelsPayload>("/api/channels", rangeParams, options),
-    fetchJson<GroupsPayload>("/api/groups", rangeParams, options),
-    fetchJson<UsersPayload>("/api/users", rangeParams, options),
-    fetchJson<UpstreamsPayload>("/api/upstreams", rangeParams, options),
-    fetchJson<QualityData>("/api/quality", undefined, options),
-    fetchJson<CapitalPayload>("/api/capital", rangeParams, options),
-  ])
-  options?.signal?.throwIfAborted()
-
-  const results = [
-    overviewResult,
-    trendResult,
-    profitResult,
-    channelsResult,
-    groupsResult,
-    usersResult,
-    upstreamsResult,
-    qualityResult,
-    capitalResult,
-  ] as const
-  const names = [
-    "overview",
-    "trend",
-    "profit",
-    "channels",
-    "groups",
-    "users",
-    "upstreams",
-    "quality",
-    "capital",
-  ] as const
-
-  const errors: string[] = []
-  results.forEach((result, index) => {
-    if (result.status === "rejected") errors.push(names[index])
-  })
-
-  const usersPayload = settledValue(usersResult)
-  const totalRevenue = usersPayload?.total_revenue ?? 0
-  const users = usersPayload
-    ? {
-        total_revenue: totalRevenue,
-        users: (usersPayload.users ?? []).map((user) => ({
-          ...user,
-          share: totalRevenue > 0 ? (user.revenue ?? 0) / totalRevenue : 0,
-        })),
-      }
-    : null
-
-  return {
-    meta,
-    range,
-    overview: settledValue(overviewResult),
-    trend: settledValue(trendResult),
-    profit: settledValue(profitResult),
-    channels: settledValue(channelsResult),
-    groups: settledValue(groupsResult),
-    users,
-    upstreams: settledValue(upstreamsResult),
-    quality: settledValue(qualityResult),
-    capital: settledValue(capitalResult),
-    errors,
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -580,30 +612,31 @@ export interface StatusPayload {
 export async function fetchStatus(
   range: DateRange,
   level: StatusLevel,
-  bucket?: StatusBucketSize
+  bucket?: StatusBucketSize,
+  options?: { signal?: AbortSignal },
 ): Promise<StatusPayload> {
   return fetchJson<StatusPayload>("/api/status", {
     from: range.from,
     to: range.to,
     level,
     ...(bucket ? { bucket } : {}),
-  })
+  }, options)
 }
 
-export async function fetchModels(range: DateRange): Promise<ModelsPayload> {
-  return fetchJson<ModelsPayload>("/api/models", { from: range.from, to: range.to })
+export async function fetchModels(range: DateRange, options?: { signal?: AbortSignal }): Promise<ModelsPayload> {
+  return fetchJson<ModelsPayload>("/api/models", { from: range.from, to: range.to }, options)
 }
 
-export async function fetchCapital(range: DateRange): Promise<CapitalPayload> {
-  return fetchJson<CapitalPayload>("/api/capital", { from: range.from, to: range.to })
+export async function fetchCapital(range: DateRange, options?: { signal?: AbortSignal }): Promise<CapitalPayload> {
+  return fetchJson<CapitalPayload>("/api/capital", { from: range.from, to: range.to }, options)
 }
 
-export async function fetchErrors(range: DateRange): Promise<ErrorsPayload> {
-  return fetchJson<ErrorsPayload>("/api/errors", { from: range.from, to: range.to })
+export async function fetchErrors(range: DateRange, options?: { signal?: AbortSignal }): Promise<ErrorsPayload> {
+  return fetchJson<ErrorsPayload>("/api/errors", { from: range.from, to: range.to }, options)
 }
 
-export async function fetchHealthz(): Promise<HealthzPayload> {
-  return fetchJson<HealthzPayload>("/api/healthz")
+export async function fetchHealthz(options?: { signal?: AbortSignal }): Promise<HealthzPayload> {
+  return fetchJson<HealthzPayload>("/api/healthz", undefined, options)
 }
 
 export function getMockModels(): ModelsPayload {

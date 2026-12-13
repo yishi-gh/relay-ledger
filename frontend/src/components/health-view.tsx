@@ -63,6 +63,9 @@ export interface HealthViewProps {
   embedded?: boolean
   onLevelChange?: (level: StatusLevel) => void
   previewMode?: boolean
+  statusData?: StatusPayload | null
+  externalLoading?: boolean
+  externalError?: string | null
 }
 
 export function HealthView({
@@ -72,12 +75,15 @@ export function HealthView({
   fixedLevel,
   embedded = false,
   onLevelChange,
+  statusData,
+  externalLoading = false,
+  externalError = null,
 }: HealthViewProps) {
   const { server, revision } = useSettings()
   const [internalLevel, setInternalLevel] = React.useState<StatusLevel>(fixedLevel ?? initialLevel)
-  const [data, setData] = React.useState<StatusPayload | null>(null)
-  const [notReady, setNotReady] = React.useState(false)
-  const [fetchError, setFetchError] = React.useState<string | null>(null)
+  const [localData, setLocalData] = React.useState<StatusPayload | null>(null)
+  const [localNotReady, setLocalNotReady] = React.useState(false)
+  const [localFetchError, setLocalFetchError] = React.useState<string | null>(null)
 
   const level: StatusLevel = fixedLevel ?? internalLevel
 
@@ -99,46 +105,52 @@ export function HealthView({
   // 健康页直接使用上层 computeRange 的窗口，不再按桶边界重锚起点。
   const range = dateRange ?? null
 
-  // 按视图懒加载：健康页不参与首屏 loadDashboard，切到本页或切换维度/跨度时才请求
+  // 外部传入 statusData 时跳过重复请求；仅独立使用时按需拉取 /api/status
   React.useEffect(() => {
-    let cancelled = false
+    if (statusData !== undefined) return
+    const controller = new AbortController()
 
     async function load() {
       if (!range) return
       try {
-        const res = await fetchStatus(range, level, bucketSize)
-        if (cancelled) return
-        setData(res)
-        setNotReady(false)
-        setFetchError(null)
+        const res = await fetchStatus(range, level, bucketSize, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        setLocalData(res)
+        setLocalNotReady(false)
+        setLocalFetchError(null)
       } catch (error) {
-        if (cancelled) return
-        setNotReady(true)
-        setData(null)
-        setFetchError(error instanceof Error ? error.message : String(error))
+        if (controller.signal.aborted) return
+        setLocalNotReady(true)
+        setLocalData(null)
+        setLocalFetchError(error instanceof Error ? error.message : String(error))
       }
     }
 
     void load()
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [range, level, bucketSize, revision])
+  }, [range, level, bucketSize, revision, statusData])
+
+  const data = statusData !== undefined ? statusData : localData
+  const notReady = statusData !== undefined ? Boolean(externalError && !statusData) : localNotReady
+  const fetchError = statusData !== undefined ? externalError : localFetchError
 
   const components = data?.components ?? []
   const overall = data?.overall ?? null
   const coverageSince = data?.coverage?.errors_since ?? null
   const errorsAvailable = data?.coverage?.errors_available === true
   // 维度或窗口切换时旧数据还在路上：显示旧表并标注加载中，避免整页闪空
-  const loading =
-    !notReady &&
-    (!data ||
-      !range ||
-      data.from !== range.from ||
-      data.level !== level ||
-      data.to !== range.to ||
-      (data.bucket && data.bucket !== bucketSize))
+  const loading = statusData !== undefined
+    ? Boolean(externalLoading && !data)
+    : !notReady &&
+      (!data ||
+        !range ||
+        data.from !== range.from ||
+        data.level !== level ||
+        data.to !== range.to ||
+        (data.bucket && data.bucket !== bucketSize))
 
   const healthRules =
     (data as (StatusPayload & { health_rules?: { minSamples: number; failErrorRate: number } }) | null)

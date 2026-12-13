@@ -67,7 +67,7 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
   const requests = []
   const collectionRequests = []
   let collectionReply = null
-  let metaReply = null
+  let viewReply = null
   const failures = new Set()
   const held = new Map()
   const timers = new Map()
@@ -129,7 +129,33 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
         })
       }
     },
+    useLayoutEffect(callback, deps) {
+      return react.useEffect(callback, deps)
+    },
     useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
+    memo(Component) { return Component },
+    Suspense({ children }) { return children ?? null },
+    createContext(defaultValue) {
+      return {
+        _defaultValue: defaultValue,
+        Provider({ children }) { return children ?? null },
+      }
+    },
+    useContext(context) { return context?._defaultValue },
+    lazy(loader) {
+      let Loaded = null
+      let pending = null
+      return function LazyProxy(proxyProps) {
+        if (Loaded) return jsx(Loaded, proxyProps)
+        if (!pending) {
+          pending = Promise.resolve(loader()).then((mod) => {
+            Loaded = mod?.default ?? mod
+            dirty = true
+          })
+        }
+        return null
+      }
+    },
   }
   const jsx = (type, props) => ({ type, props })
   const ui = new Proxy({}, { get: (_target, key) => key === "__esModule" ? true : String(key) })
@@ -145,11 +171,87 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
         return Response.json({ groups: [{ resource: "logs", request_id: 1, completed_id: 1, state: "fresh", last_success_at: now - 1000, last_attempt_at: now - 1000, retry_at: null, error: null }], revision: "fixture" })
       }
       requests.push({ url, options })
-      if (url.pathname === "/api/meta" && metaReply) return metaReply(options)
-      if (url.pathname === "/api/meta" && failures.has("/api/meta")) return Response.json({ error: { message: "meta unavailable" } }, { status: 503 })
-      if (url.pathname === "/api/meta") return Response.json({ max_t: metaMaxT, rows: 10 })
+      if (url.pathname === "/api/settings") {
+        return Response.json({ error: { message: "settings disabled in fixture" } }, { status: 503 })
+      }
+      if (url.pathname === "/api/view") {
+        const name = url.searchParams.get("name") || "overview"
+        const rangeType = url.searchParams.get("range")
+        const fromParam = url.searchParams.get("from")
+        const toParam = url.searchParams.get("to")
+        const range = fromParam && toParam
+          ? { from: Number(fromParam), to: Number(toParam) }
+          : rangeType === "today"
+            ? { from: Date.parse("2026-11-10T16:00:00Z"), to: now }
+            : rangeType === "7d"
+              ? { from: Date.parse("2026-11-04T16:00:00Z"), to: metaMaxT ?? now }
+              : { from: Date.parse("2026-11-09T16:00:00Z"), to: metaMaxT ?? now }
+        if (held.has(range.from)) await held.get(range.from).promise
+        if (held.has(name)) await held.get(name).promise
+        if (viewReply) return viewReply({ url, options, name, rangeType, range })
+        if (failures.has("/api/view") || failures.has(name)) {
+          return Response.json({ error: { message: `fixture ${url.pathname}` } }, { status: 503 })
+        }
+        const granularity = range.to - range.from > 36 * HOUR ? "day" : "hour"
+        const meta = { max_t: metaMaxT, rows: 10, site_name: "测试站" }
+        const profit = profitFixture(range, granularity)
+        const channels = { rows: [{ channel_id: 1, channel_name: "渠道甲", revenue: 30 }] }
+        const groups = { groups: [{ group_name: "g", revenue: 10 }] }
+        const users = { users: [{ user_name: "u1", revenue: 30 }], total_revenue: 100 }
+        const models = { models: [{ model: "gpt-4o", revenue: 50, requests: 10, tokens: 1000, share: 1, per_1e8: 5 }], total_revenue: 50 }
+        const capital = { range, accounts: [{ account_id: "a", balance: 42 }], total: { balance: 42 } }
+        const status = {
+          from: range.from,
+          to: range.to,
+          level: name === "groups_detail" ? "group" : "channel",
+          bucket: granularity === "hour" ? "15m" : "1h",
+          components: [],
+          overall: { requests: 0, errors: 0, uptime: null },
+          coverage: { errors_since: null, errors_available: false },
+        }
+        const viewBodies = {
+          overview: {
+            meta,
+            range,
+            overview: { range, revenue: 1000, requests: 500, tokens: { total: 900 }, cache_rate: 0.4 },
+            trend: { granularity, points: [{ bucket: "2026-11-11 08:00", requests: 7, tokens: 70, cache_rate: 0.5 }] },
+            profit,
+            capital,
+            accounts_sync: [{ id: "a", name: "A", last_sync: now - 1000, status: "ok" }],
+            quality_summary: { collect_errors: [] },
+            channel_shares: channels,
+          },
+          profit: { meta, range, profit },
+          rank: { meta, range, channels, groups, users, models, profit_sites: profit.sites, status_channel: status },
+          models: { meta, range, models },
+          channels_detail: { meta, range, channels, status },
+          groups_detail: { meta, range, groups, status },
+          upstreams: {
+            meta,
+            range,
+            upstreams: { accounts: [{ account_id: "a", name: "A", status: "complete" }] },
+            capital,
+            profit_sites: profit.sites,
+            profit_quality: profit.quality,
+          },
+          routes: {
+            meta,
+            routes: { available: true, synced_at: now, last_attempt_at: now, error: null, routes_available: true, routes_error: null, channels: [], accounts: [], abilities: [] },
+          },
+          quality: { meta, quality: { source_last_t: metaMaxT, schema_ok: true }, accounts: [{ account_id: "a", name: "A", status: "complete" }] },
+          system: {
+            meta,
+            range,
+            services: { ...range, generated_at: now, bucket_ms: DAY, services: [] },
+            errors: { ...range, available: true, total: 0, buckets: [], top_status: [], by_path_group: [] },
+            healthz: { ok: true },
+          },
+          settings: { meta },
+        }
+        assert.ok(Object.hasOwn(viewBodies, name), `未约定的视图名 ${name}`)
+        return Response.json(viewBodies[name])
+      }
       const range = { from: Number(url.searchParams.get("from")), to: Number(url.searchParams.get("to")) }
-      if (url.pathname === "/api/overview") await held.get(range.from)?.promise
       if (failures.has(url.pathname)) return Response.json({ error: { message: `fixture ${url.pathname}` } }, { status: 503 })
       if (url.pathname === "/api/status") {
         return Response.json({
@@ -247,7 +349,7 @@ function runtime({ stored = {}, defaultRange, href = "http://localhost/?view=ove
     await new Promise(setImmediate)
     return render()
   }
-  return { load, requests, collectionRequests, failures, held, storage, storageReads, historyCalls, window, timers, render, find, findAll, settle, setCollectionReply(reply) { collectionReply = reply }, setMetaReply(reply) { metaReply = reply }, setNow(value) { now = value } }
+  return { load, requests, collectionRequests, failures, held, storage, storageReads, historyCalls, window, timers, render, find, findAll, settle, setCollectionReply(reply) { collectionReply = reply }, setViewReply(reply) { viewReply = reply }, setNow(value) { now = value } }
 }
 
 test("北京时间输入与范围不依赖 OS 时区，保留旧 24h/7d 锚点", () => {
@@ -290,35 +392,35 @@ test("自定义校验覆盖顺序、31 天上限、未来时间和 36 小时粒�
   assert.equal(time.getRangeGranularity("7d", { from: NOW - HOUR, to: NOW }), "day")
 })
 
-test("loadDashboard 实际请求保持九路并行，今日查真实当天，失败接口可见", async () => {
+test("fetchView 单请求组装预设与自定义参数，rank 自动归一化用户 share", async () => {
   const r = runtime({ metaMaxT: null })
   const api = r.load("src/lib/api.ts")
   const from = Date.parse("2026-11-10T16:00:00Z")
   const gate = deferred()
   r.held.set(from, gate)
-  r.failures.add("/api/profit")
-  r.failures.add("/api/capital")
-  const pending = api.loadDashboard("today", undefined, NOW)
+  const pending = api.fetchView("overview", "today")
   await new Promise(setImmediate)
-  assert.equal(r.requests.length, 10)
-  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/models").length, 0)
-  for (const { url } of r.requests.filter(({ url }) => !["/api/meta", "/api/quality"].includes(url.pathname))) {
-    assert.equal(Number(url.searchParams.get("from")), from)
-    assert.equal(Number(url.searchParams.get("to")), NOW)
-  }
-  assert.equal(r.requests.find(({ url }) => url.pathname === "/api/trend").url.searchParams.get("granularity"), "hour")
+  assert.equal(r.requests.length, 1)
+  assert.equal(r.requests[0].url.pathname, "/api/view")
+  assert.equal(r.requests[0].url.searchParams.get("name"), "overview")
+  assert.equal(r.requests[0].url.searchParams.get("range"), "today")
+  assert.equal(r.requests[0].url.searchParams.get("from"), null)
   gate.resolve()
-  const dashboard = await pending
-  assert.deepEqual(plain(dashboard.errors), ["profit", "capital"])
-  assert.equal(dashboard.users.users[0].share, 0.3)
-  const chart = r.load("src/lib/dashboard-data.ts").buildTrafficChartData(dashboard.trend, dashboard.range)
+  const ov = await pending
+  const chart = r.load("src/lib/dashboard-data.ts").buildTrafficChartData(ov.trend, ov.range)
   assert.equal(chart.length, 11)
   assert.equal(chart[0].fullLabel, "2026-11-11 00:00")
   assert.equal(chart[8].requests, 7)
   assert.equal(chart[10].requests, 0)
+
+  const rank = await api.fetchView("rank", "custom", { from: NOW - HOUR, to: NOW })
+  assert.equal(rank.users.users[0].share, 0.3)
+
+  r.failures.add("/api/view")
+  await assert.rejects(api.fetchView("overview", "24h"), /HTTP 503/)
 })
 
-test("实际自定义/旧窗口请求粒度、服务查询和盈利金额一致", async () => {
+test("实际自定义/预设窗口请求粒度、服务查询和盈利金额一致", async () => {
   const r = runtime()
   const api = r.load("src/lib/api.ts")
   const data = r.load("src/lib/dashboard-data.ts")
@@ -327,7 +429,7 @@ test("实际自定义/旧窗口请求粒度、服务查询和盈利金额一致"
     ["custom", { from: NOW - HOUR, to: NOW }, "hour"],
     ["custom", { from: NOW - 3 * DAY, to: NOW }, "day"],
   ]) {
-    const result = await api.loadDashboard(type, custom, NOW)
+    const result = await api.fetchView("profit", type, custom)
     assert.equal(result.profit.granularity, granularity)
     assert.deepEqual(plain(data.aggregateProfitBuckets(result.profit).totals), {
       revenue: 40, cost: 13, profit: 27, margin: 27 / 40, coveredBuckets: 2, bucketCount: 2,
@@ -345,7 +447,7 @@ test("实际自定义/旧窗口请求粒度、服务查询和盈利金额一致"
   assert.equal(r.requests.at(-1).url.searchParams.get("range"), null)
   assert.equal(Number(r.requests.at(-1).url.searchParams.get("from")), selected.from)
   const before = r.requests.length
-  await assert.rejects(api.loadDashboard("custom"), /自定义时间范围/)
+  await assert.rejects(api.fetchView("overview", "custom"), /自定义时间范围/)
   await assert.rejects(api.fetchServices("custom"), /自定义时间范围/)
   assert.equal(r.requests.length, before)
   const missing = profitFixture(selected, "hour")
@@ -383,7 +485,7 @@ test("remember 兼容旧值，自定义完整保存且一次读取，损坏值�
   }
 })
 
-test("真实 App 拒绝旧请求写回，自定义同类型切换清窗，刷新保持起止", async () => {
+test("真实 App 拒绝旧请求写回，切窗保留旧数据不闪白屏，刷新保持起止", async () => {
   const r = runtime()
   r.render()
   await r.settle()
@@ -397,14 +499,16 @@ test("真实 App 拒绝旧请求写回，自定义同类型切换清窗，刷新
   r.held.set(b.from, gateB)
   r.find("TopBar").onTimeRangeChange("custom", a)
   r.render()
-  assert.equal(r.find("OverviewView"), null)
+  // SWR 与无闪白屏改造后：切窗口保留旧画面而不是清空为 null
+  assert.ok(r.find("OverviewView"))
+  assert.equal(r.find("TopBar").refreshing, true)
   await r.settle()
   r.find("TopBar").onTimeRangeChange("custom", b)
   r.render()
   await r.settle()
   gateA.resolve()
   await r.settle()
-  assert.equal(r.find("OverviewView"), null)
+  assert.equal(r.find("OverviewView").profitData.to, MAX_T)
   assert.equal(r.find("TopBar").refreshing, true)
   gateB.resolve()
   await r.settle()
@@ -453,42 +557,73 @@ test("真实 App 今日手动与自动刷新重算 now，资本旧入口 replace
   assert.equal(r.find("UpstreamsView").dateRange.to, NOW + 2 * HOUR)
   r.find("AppSidebar").onSelectView("rank")
   r.render()
+  await r.settle()
   assert.equal(r.find("RankView").dateRange.to, NOW + 2 * HOUR)
   assert.equal(r.find("RankView").profitSites.length, 3)
   assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/models").length, 0)
+  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/status").length, 0)
 })
 
-test("进入和切换页面检查过期，主动刷新 force，历史范围不补采", async () => {
+test("首屏/切页/只读刷新 0 次自动采集；手动同步发 force=true；SWR 命中与静态视图免重拉", async () => {
   const r = runtime()
   r.render()
   await r.settle()
-  assert.deepEqual(JSON.parse(r.collectionRequests[0].options.body), { view: "overview", force: false })
+  assert.equal(r.collectionRequests.length, 0, "首屏打开禁止自动触发 POST /api/refresh")
+  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/view" && url.searchParams.get("range") === "24h").length, 1)
+
   r.find("AppSidebar").onSelectView("models")
   r.render()
   await r.settle()
-  assert.deepEqual(JSON.parse(r.collectionRequests.at(-1).options.body), { view: "models", force: false })
+  assert.equal(r.collectionRequests.length, 0, "切视图禁止自动触发 POST /api/refresh")
+
+  // SWR 60s 内切回 overview 不重发请求
+  const beforeBack = r.requests.length
+  r.find("AppSidebar").onSelectView("overview")
+  r.render()
+  await r.settle()
+  assert.equal(r.requests.length, beforeBack, "SWR 新鲜命中应零请求直出")
+
+  // 点击 TopBar 只读刷新只重读 /api/view，不发 POST /api/refresh
   r.find("TopBar").onRefresh()
   await r.settle()
-  assert.deepEqual(JSON.parse(r.collectionRequests.at(-1).options.body), { view: "models", force: true })
-  const count = r.collectionRequests.length
+  assert.equal(r.collectionRequests.length, 0)
+
+  // 点击 TopBar 同步上游才发送 POST /api/refresh { view, force: true }
+  r.find("TopBar").onSync()
+  await r.settle()
+  assert.equal(r.collectionRequests.length, 1)
+  assert.deepEqual(JSON.parse(r.collectionRequests[0].options.body), { view: "overview", force: true })
+
+  // 静态视图（routes/quality/settings）切换时间窗不重发 /api/view
+  r.find("AppSidebar").onSelectView("routes")
+  r.render()
+  await r.settle()
+  const routesCount = r.requests.filter(({ url }) => url.pathname === "/api/view" && url.searchParams.get("name") === "routes").length
+  assert.equal(routesCount, 1)
+  r.find("TopBar").onTimeRangeChange("7d")
+  r.render()
+  await r.settle()
+  assert.equal(
+    r.requests.filter(({ url }) => url.pathname === "/api/view" && url.searchParams.get("name") === "routes").length,
+    routesCount,
+  )
+
+  // custom 与 settings 禁用同步
   r.find("TopBar").onTimeRangeChange("custom", { from: NOW - DAY, to: NOW - HOUR })
   r.render()
+  assert.equal(r.find("TopBar").syncDisabled, true)
+  r.find("TopBar").onSync()
   await r.settle()
-  r.find("TopBar").onRefresh()
-  await r.settle()
-  r.find("AppSidebar").onSelectView("profit")
-  r.render()
-  await r.settle()
-  assert.equal(r.collectionRequests.length, count, "固定历史的进入、刷新、切页都不触发源头采集")
+  assert.equal(r.collectionRequests.length, 1)
 })
 
-test("按需采集失败保留数据，读取失败不刷新成功时间", async () => {
+test("手动同步失败保留数据，读取失败不刷新成功时间", async () => {
   const r = runtime({ defaultRange: "today" })
   r.render()
   await r.settle()
   r.setCollectionReply(() => Response.json({ error: { code: "collector_unavailable", message: "采集进程离线" } }, { status: 503 }))
   r.setNow(NOW + HOUR)
-  r.find("TopBar").onRefresh()
+  r.find("TopBar").onSync()
   await r.settle()
   assert.equal(r.find("OverviewView").kpiData.revenue, 1000)
   assert.equal(r.find("AlertTitle").children, "本次采集未完成")
@@ -502,7 +637,7 @@ test("按需采集失败保留数据，读取失败不刷新成功时间", async
   r.render()
   await r.settle()
   const readAt = r.find("SettingsView").lastRefreshTime
-  r.failures.add("/api/meta")
+  r.failures.add("/api/view")
   r.setNow(NOW + 2 * HOUR)
   r.find("TopBar").onRefresh()
   await r.settle()
@@ -510,7 +645,7 @@ test("按需采集失败保留数据，读取失败不刷新成功时间", async
   assert.equal(r.find("AlertTitle").children, "本次数据读取失败")
 })
 
-test("离开页面取消旧补采等待，迟到失败不覆盖新页面", async () => {
+test("离开页面取消旧手动同步等待，迟到失败不覆盖新页面", async () => {
   const r = runtime()
   r.render()
   await r.settle()
@@ -519,7 +654,7 @@ test("离开页面取消旧补采等待，迟到失败不覆盖新页面", async
     await hold.promise
     return Response.json({ error: { message: "旧页面失败" } }, { status: 503 })
   })
-  r.find("TopBar").onRefresh()
+  r.find("TopBar").onSync()
   await r.settle()
   const sourceSignal = r.collectionRequests.at(-1).options.signal
   r.find("AppSidebar").onSelectView("settings")
@@ -532,32 +667,30 @@ test("离开页面取消旧补采等待，迟到失败不覆盖新页面", async
   assert.equal(r.find("AppSidebar").currentView, "settings")
 })
 
-test("连续切页合并同一时间窗口的读取，保留在途 meta 请求", async () => {
+test("连续切页中止陈旧在途请求，最终视图正确渲染", async () => {
   const r = runtime()
   const gate = deferred()
-  r.setMetaReply(async () => {
-    await gate.promise
-    return Response.json({ max_t: MAX_T, rows: 10 })
-  })
+  r.held.set("models", gate)
   r.render()
   await r.settle()
-  const initialMeta = r.requests.find(({ url }) => url.pathname === "/api/meta")
   for (const view of ["profit", "models"]) {
     r.find("AppSidebar").onSelectView(view)
+    r.render()
     await r.settle()
   }
-  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/meta").length, 1)
-  assert.equal(initialMeta.options.signal.aborted, false)
+  const modelsReq = r.requests.filter(({ url }) => url.searchParams.get("name") === "models").at(-1)
+  assert.equal(modelsReq.options.signal.aborted, false)
   gate.resolve()
   await r.settle()
   assert.equal(r.find("AlertTitle"), null)
+  assert.ok(r.find("ModelsView"))
 })
 
-test("切页补采部分成功后只读取一次，并显示更新账户与异常原因", async () => {
-  const r = runtime({ href: "http://localhost/?view=models" })
+test("手动同步部分成功后只重读一次视图，并显示更新账户与异常原因", async () => {
+  const r = runtime({ href: "http://localhost/?view=overview" })
   r.render()
   await r.settle()
-  const initialReads = r.requests.filter(({ url }) => url.pathname === "/api/meta").length
+  const initialReads = r.requests.filter(({ url }) => url.pathname === "/api/view").length
   const partial = {
     resource: "spend", request_id: 2, completed_id: 2, state: "partial",
     last_success_at: NOW - 7 * DAY, last_attempt_at: NOW, retry_at: NOW + 30_000, error: null,
@@ -570,14 +703,14 @@ test("切页补采部分成功后只读取一次，并显示更新账户与异�
     revision: "new",
     groups: [method === "POST" ? { ...partial, state: "queued", completed_id: 1, spend_result: undefined } : partial],
   }))
-  r.find("AppSidebar").onSelectView("overview")
+  r.find("TopBar").onSync()
   await r.settle()
-  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/meta").length, initialReads)
+  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/view").length, initialReads)
   const poll = [...r.timers.values()].find((timer) => timer.delay === 1000)
   assert.ok(poll)
   poll.callback()
   await r.settle()
-  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/meta").length, initialReads + 1)
+  assert.equal(r.requests.filter(({ url }) => url.pathname === "/api/view").length, initialReads + 1)
   assert.equal(r.find("AlertTitle").children, "余额与充值部分成功")
   assert.equal(r.find("Alert")["data-floating"], "collection")
   assert.match(r.find("Alert").className, /border-amber-500\/40/)
@@ -667,16 +800,16 @@ test("总览售出结构按渠道生成分桶序列", async () => {
   ])
 })
 
-test("meta 读取分别报告超时与 HTTP 错误，切换时间范围取消旧请求", async () => {
+test("视图读取分别报告超时与 HTTP 错误，切换时间范围取消旧请求", async () => {
   const r = runtime()
   r.render()
   await r.settle()
-  r.failures.add("/api/meta")
+  r.failures.add("/api/view")
   r.find("TopBar").onRefresh()
   await r.settle()
-  assert.match(textContent(r.find("AlertDescription").children), /meta.*HTTP 503/)
-  r.setMetaReply(({ signal }) => new Promise((_, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+  assert.match(textContent(r.find("AlertDescription").children), /HTTP 503/)
+  r.setViewReply(({ options }) => new Promise((_, reject) => {
+    options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })
   }))
   r.find("TopBar").onRefresh()
   await r.settle()
@@ -686,11 +819,12 @@ test("meta 读取分别报告超时与 HTTP 错误，切换时间范围取消旧
   timeout.callback()
   await r.settle()
   assert.equal(request.options.signal.aborted, true)
-  assert.match(textContent(r.find("AlertDescription").children), /meta.*15 秒/)
+  assert.match(textContent(r.find("AlertDescription").children), /15 秒/)
   r.find("TopBar").onRefresh()
   await r.settle()
   const obsolete = r.requests.at(-1)
-  r.setMetaReply(() => Response.json({ max_t: MAX_T, rows: 10 }))
+  r.setViewReply(null)
+  r.failures.delete("/api/view")
   r.find("TopBar").onTimeRangeChange("today")
   await r.settle()
   assert.equal(obsolete.options.signal.aborted, true)

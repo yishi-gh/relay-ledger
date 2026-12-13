@@ -54,6 +54,11 @@ import type { QualityData, UpstreamAccount } from "@/lib/api-types"
 export interface SystemViewProps {
   quality?: QualityData
   accounts?: UpstreamAccount[]
+  servicesData?: ServicesPayload | null
+  errorsData?: ErrorsPayload | null
+  healthzOk?: boolean | null
+  externalLoading?: boolean
+  externalError?: string | null
   dateRange?: DateRange | null
   timeRange?: RangeType
   previewMode?: boolean
@@ -93,19 +98,31 @@ export function SystemView({
   previewMode = false,
   lastRefreshTime,
   refreshKey,
+  servicesData: propServicesData,
+  errorsData: propErrorsData,
+  healthzOk: propHealthzOk,
+  externalLoading = false,
+  externalError = null,
 }: SystemViewProps) {
   const { collector } = useSettings()
 
-  // 1. 服务状态数据 (/api/services)
+  // 1. 服务状态数据 (/api/services，若外部 /api/view?name=system 已提供则不重复请求)
   const servicesFrom = timeRange === "today" || timeRange === "custom" ? dateRange?.from : undefined
   const servicesTo = timeRange === "today" || timeRange === "custom" ? dateRange?.to : undefined
   const servicesRangeKey = `${timeRange}:${servicesFrom ?? ""}:${servicesTo ?? ""}:${refreshKey ?? lastRefreshTime ?? ""}`
   const [servicesSnapshot, setServicesSnapshot] = React.useState<ServicesSnapshot | null>(null)
-  const servicesLoading = servicesSnapshot?.rangeKey !== servicesRangeKey
-  const servicesData = servicesSnapshot?.rangeKey === servicesRangeKey ? servicesSnapshot.data : null
-  const servicesError = servicesSnapshot?.rangeKey === servicesRangeKey ? servicesSnapshot.error : null
+  const servicesLoading = propServicesData !== undefined
+    ? Boolean(externalLoading && !propServicesData)
+    : servicesSnapshot?.rangeKey !== servicesRangeKey
+  const servicesData = propServicesData !== undefined
+    ? propServicesData
+    : (servicesSnapshot?.rangeKey === servicesRangeKey ? servicesSnapshot.data : null)
+  const servicesError = propServicesData !== undefined
+    ? externalError
+    : (servicesSnapshot?.rangeKey === servicesRangeKey ? servicesSnapshot.error : null)
 
   React.useEffect(() => {
+    if (propServicesData !== undefined) return
     const controller = new AbortController()
 
     if ((timeRange === "today" || timeRange === "custom") && (servicesFrom == null || servicesTo == null)) return
@@ -127,40 +144,44 @@ export function SystemView({
     return () => {
       controller.abort()
     }
-  }, [timeRange, servicesFrom, servicesTo, servicesRangeKey])
+  }, [timeRange, servicesFrom, servicesTo, servicesRangeKey, propServicesData])
 
   // 2. HTTP 错误数据快照 (/api/errors)
   const [errorsSnapshot, setErrorsSnapshot] = React.useState<ErrorsSnapshot | null>(null)
   const errorsRangeKey = dateRange ? `${dateRange.from}:${dateRange.to}:${refreshKey ?? lastRefreshTime ?? ""}` : null
-  const errorsLoading =
-    errorsRangeKey !== null && errorsSnapshot?.rangeKey !== errorsRangeKey
-  const errorsData =
-    errorsRangeKey !== null
-      ? errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === errorsRangeKey
-        ? errorsSnapshot.data
-        : null
-      : previewMode && errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === "preview"
-        ? errorsSnapshot.data
-        : null
-  const errorsError =
-    errorsRangeKey !== null &&
-    errorsSnapshot?.status === "error" &&
-    errorsSnapshot.rangeKey === errorsRangeKey
-      ? errorsSnapshot.error
-      : null
+  const errorsLoading = propErrorsData !== undefined
+    ? Boolean(externalLoading && !propErrorsData)
+    : errorsRangeKey !== null && errorsSnapshot?.rangeKey !== errorsRangeKey
+  const errorsData = propErrorsData !== undefined
+    ? propErrorsData
+    : (errorsRangeKey !== null
+        ? errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === errorsRangeKey
+          ? errorsSnapshot.data
+          : null
+        : previewMode && errorsSnapshot?.status === "ready" && errorsSnapshot.rangeKey === "preview"
+          ? errorsSnapshot.data
+          : null)
+  const errorsError = propErrorsData !== undefined
+    ? externalError
+    : (errorsRangeKey !== null &&
+      errorsSnapshot?.status === "error" &&
+      errorsSnapshot.rangeKey === errorsRangeKey
+        ? errorsSnapshot.error
+        : null)
 
-  // 3. /api/healthz 单独探针状态
-  const [healthOk, setHealthOk] = React.useState<boolean | null>(null)
+  // 3. /api/healthz 探针状态（优先使用视图返回，仅在用户手动点击探针按钮或缺失初始值时探测，不再常驻 10s 轮询）
+  const [manualHealthOk, setManualHealthOk] = React.useState<boolean | null>(null)
   const [checking, setChecking] = React.useState(false)
   const [lastCheckMs, setLastCheckMs] = React.useState<number>(() => Date.now())
+  const healthOk = manualHealthOk ?? (propHealthzOk ?? null)
 
   const checkHealth = React.useCallback(async () => {
     setChecking(true)
     try {
       const res = await fetchHealthz()
-      setHealthOk(Boolean(res?.ok))
+      setManualHealthOk(Boolean(res?.ok))
     } catch {
-      setHealthOk(false)
+      setManualHealthOk(false)
     } finally {
       setChecking(false)
       setLastCheckMs(Date.now())
@@ -168,43 +189,41 @@ export function SystemView({
   }, [])
 
   React.useEffect(() => {
-    let cancelled = false
-    let inFlight = false
-    const probe = async () => {
-      if (inFlight || document.hidden) return
-      inFlight = true
-      try {
-        const res = await fetchHealthz()
-        if (!cancelled) setHealthOk(Boolean(res?.ok))
-      } catch {
-        if (!cancelled) setHealthOk(false)
-      } finally {
-        inFlight = false
-        if (!cancelled) setLastCheckMs(Date.now())
-      }
+    if (propHealthzOk !== undefined) {
+      setManualHealthOk(null)
+      setLastCheckMs(Date.now())
+      return
     }
-    void probe()
-    const timer = setInterval(() => { void probe() }, 10000)
+    const controller = new AbortController()
+    fetchHealthz({ signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setManualHealthOk(Boolean(res?.ok))
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setManualHealthOk(false)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLastCheckMs(Date.now())
+      })
     return () => {
-      cancelled = true
-      clearInterval(timer)
+      controller.abort()
     }
-  }, [])
+  }, [propHealthzOk, refreshKey])
 
   React.useEffect(() => {
-    if (!errorsRangeKey) return
+    if (propErrorsData !== undefined || !errorsRangeKey) return
+    const controller = new AbortController()
     const key = errorsRangeKey
-    let cancelled = false
 
     async function loadErrors() {
       const [fromStr, toStr] = key.split(":")
       const range: DateRange = { from: Number(fromStr), to: Number(toStr) }
       try {
-        const res = await fetchErrors(range)
-        if (cancelled) return
+        const res = await fetchErrors(range, { signal: controller.signal })
+        if (controller.signal.aborted) return
         setErrorsSnapshot({ rangeKey: key, status: "ready", data: res, error: null })
       } catch (err) {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         if (previewMode) {
           const fallback = getMockErrors(range)
           setErrorsSnapshot({ rangeKey: key, status: "ready", data: fallback, error: null })
@@ -221,9 +240,9 @@ export function SystemView({
 
     void loadErrors()
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [errorsRangeKey, previewMode])
+  }, [errorsRangeKey, previewMode, propErrorsData])
 
   const chartData = React.useMemo(() => {
     if (!errorsData?.buckets) return []

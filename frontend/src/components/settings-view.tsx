@@ -25,6 +25,7 @@ import { formatBeijingClock, formatRawNumber } from "@/lib/formatters"
 import { useTheme } from "@/components/theme-provider"
 import {
   useSettings,
+  startSettingsPolling,
   updatePreferences,
   saveServerSettings,
   loadServerSettings,
@@ -218,6 +219,7 @@ function NumberSettingField({
 
 export function SettingsView({ meta }: SettingsViewProps) {
   const { theme } = useTheme()
+  React.useEffect(() => startSettingsPolling(), [])
   const {
     preferences,
     server,

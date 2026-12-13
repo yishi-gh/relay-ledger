@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { AlertCircle, ChevronRight, Inbox } from "lucide-react"
 import { formatCurrency, formatPercent } from "@/lib/formatters"
-import { fetchStatus, fetchModels, type StatusPayload, type DateRange, type ModelItem, type ProfitSite, type RangeType } from "@/lib/api"
+import { fetchStatus, fetchModels, type StatusPayload, type DateRange, type ModelItem, type ModelsPayload, type ProfitSite, type RangeType } from "@/lib/api"
 import { useSettings } from "@/lib/settings"
 import { type UserRowData, type ChannelRowData, type GroupRowData } from "@/lib/api-types"
 import { SiteLogo } from "@/components/site-logo"
@@ -15,6 +15,10 @@ interface RankViewProps {
   groups: GroupRowData[]
   users: UserRowData[]
   profitSites?: ProfitSite[]
+  modelsData?: ModelsPayload | null
+  statusChannel?: StatusPayload | null
+  loading?: boolean
+  error?: string | null
   dateRange?: DateRange | null
   refreshKey?: number
   onNavigateChannelsDetail: () => void
@@ -126,7 +130,20 @@ function withRevenueShares(items: RankingItem[]): RankingItem[] {
   return items.map((item) => ({ ...item, share: item.share ?? (total > 0 ? item.value / total : undefined) }))
 }
 
-export function RankView({ channels, groups, users, profitSites, dateRange, refreshKey = 0, onNavigateChannelsDetail, onNavigateGroupsDetail }: RankViewProps) {
+export function RankView({
+  channels,
+  groups,
+  users,
+  profitSites,
+  modelsData,
+  statusChannel,
+  loading: externalLoading = false,
+  error: externalError = null,
+  dateRange,
+  refreshKey = 0,
+  onNavigateChannelsDetail,
+  onNavigateGroupsDetail,
+}: RankViewProps) {
   const { server, revision } = useSettings()
   const requestKey = `${dateRange?.from ?? ""}:${dateRange?.to ?? ""}:${refreshKey}:${revision ?? ""}`
   const [modelResult, setModelResult] = React.useState<{ key: string; models: ModelItem[]; error: string | null } | null>(null)
@@ -136,29 +153,41 @@ export function RankView({ channels, groups, users, profitSites, dateRange, refr
 
   React.useEffect(() => {
     if (from == null || to == null) return
-    let cancelled = false
-    void fetchModels({ from, to }).then((data) => {
-      if (!cancelled) setModelResult({ key: requestKey, models: data.models, error: null })
-    }).catch((error) => {
-      if (!cancelled) setModelResult({ key: requestKey, models: [], error: error instanceof Error ? error.message : String(error) })
-    })
-    void fetchStatus({ from, to }, "channel", to - from > 36 * 3600000 ? "1h" : "15m").then((data) => {
-      if (!cancelled) setStatusResult({ key: requestKey, data, error: null })
-    }).catch((error) => {
-      if (!cancelled) setStatusResult({ key: requestKey, data: null, error: error instanceof Error ? error.message : String(error) })
-    })
-    return () => { cancelled = true }
-  }, [from, to, requestKey])
+    if (modelsData !== undefined && statusChannel !== undefined) return
+    const controller = new AbortController()
+    if (modelsData === undefined) {
+      void fetchModels({ from, to }, { signal: controller.signal }).then((data) => {
+        if (!controller.signal.aborted) setModelResult({ key: requestKey, models: data.models, error: null })
+      }).catch((error) => {
+        if (!controller.signal.aborted) setModelResult({ key: requestKey, models: [], error: error instanceof Error ? error.message : String(error) })
+      })
+    }
+    if (statusChannel === undefined) {
+      void fetchStatus({ from, to }, "channel", to - from > 36 * 3600000 ? "1h" : "15m", { signal: controller.signal }).then((data) => {
+        if (!controller.signal.aborted) setStatusResult({ key: requestKey, data, error: null })
+      }).catch((error) => {
+        if (!controller.signal.aborted) setStatusResult({ key: requestKey, data: null, error: error instanceof Error ? error.message : String(error) })
+      })
+    }
+    return () => { controller.abort() }
+  }, [from, to, requestKey, modelsData, statusChannel])
 
   const channelItems = withRevenueShares(channels.filter((item) => item.revenue != null && Number.isFinite(item.revenue)).map((item) => ({ key: String(item.channel_id), name: item.channel_name || `渠道 #${item.channel_id}`, value: item.revenue!, logo: { kind: "channel" as const, id: item.channel_id } })))
   const groupItems = withRevenueShares(groups.filter((item) => item.revenue != null && Number.isFinite(item.revenue)).map((item) => ({ key: item.group_name || "未分组", name: item.group_name || "未分组", value: item.revenue! })))
   const userItems = withRevenueShares(users.filter((item) => Number.isFinite(item.revenue)).map((item) => ({ key: item.user_name, name: item.user_name || "匿名用户", value: item.revenue, share: item.share })))
-  const models = modelResult?.key === requestKey ? modelResult.models : []
+  const hasPropModels = modelsData !== undefined
+  const models = hasPropModels ? (modelsData?.models ?? []) : (modelResult?.key === requestKey ? modelResult.models : [])
+  const modelsLoading = hasPropModels ? Boolean(externalLoading && !modelsData) : (Boolean(dateRange) && modelResult?.key !== requestKey)
+  const modelsError = hasPropModels ? (externalError ?? null) : (modelResult?.key === requestKey ? modelResult.error : null)
+  const modelsSummaryReady = hasPropModels ? Boolean(modelsData) : modelResult?.key === requestKey
   const modelItems = models.filter((item) => Number.isFinite(item.revenue)).map((item) => ({ key: item.model, name: item.model, value: item.revenue, share: item.share }))
   const profitItems = (profitSites ?? []).filter((item) => item.kind !== "external" && item.profit != null && Number.isFinite(item.profit)).map((item) => ({ key: item.account_id, name: item.name || item.account_id, value: item.profit!, logo: { kind: "account" as const, id: item.account_id } }))
   const pendingProfit = (profitSites ?? []).filter((item) => item.kind !== "external" && (item.profit == null || !Number.isFinite(item.profit))).length
 
-  const statusData = statusResult?.key === requestKey ? statusResult.data : null
+  const hasPropStatus = statusChannel !== undefined
+  const statusData = (hasPropStatus ? statusChannel : (statusResult?.key === requestKey ? statusResult.data : null)) as (StatusPayload & { health_rules?: { minSamples: number; failErrorRate: number } }) | null
+  const statusLoading = hasPropStatus ? Boolean(externalLoading && !statusChannel) : (Boolean(dateRange) && statusResult?.key !== requestKey)
+  const statusError = hasPropStatus ? (externalError ?? null) : (statusResult?.key === requestKey ? statusResult.error : null)
   const fresh = statusData?.coverage.errors_available === true
   const healthRules = statusData?.health_rules ?? server.health
   const stableChannels = fresh && statusData ? statusData.components.filter((item) => item.requests + item.errors >= healthRules.minSamples && item.uptime != null && Number.isFinite(item.uptime)).sort((a, b) => b.uptime! - a.uptime! || (b.requests + b.errors) - (a.requests + a.errors)) : []
@@ -173,9 +202,9 @@ export function RankView({ channels, groups, users, profitSites, dateRange, refr
         <RankingCard title="渠道售出" items={channelItems} revenueRing summary={revenueSummary(channelItems, "个渠道")} footer={remaining(channelItems.length)} onSelect={onNavigateChannelsDetail} />
         <RankingCard title="分组售出" items={groupItems} revenueRing summary={revenueSummary(groupItems, "个分组")} footer={remaining(groupItems.length)} onSelect={onNavigateGroupsDetail} />
         <RankingCard title="用户售出" items={userItems} revenueRing summary={revenueSummary(userItems, "个用户")} footer={remaining(userItems.length)} />
-        <RankingCard title="模型售出" items={modelItems} revenueRing summary={modelResult?.key === requestKey ? revenueSummary(modelItems, "个模型") : undefined} footer={remaining(modelItems.length)} loading={Boolean(dateRange) && modelResult?.key !== requestKey} error={modelResult?.key === requestKey ? modelResult.error : null} />
+        <RankingCard title="模型售出" items={modelItems} revenueRing summary={modelsSummaryReady ? revenueSummary(modelItems, "个模型") : undefined} footer={remaining(modelItems.length)} loading={modelsLoading} error={modelsError} />
         <RankingCard title="上游利润" items={profitItems} signed summary={`${profitItems.length} 个账户`} footer={[remaining(profitItems.length), pendingProfit > 0 ? `${pendingProfit} 项待核算` : null].filter(Boolean).join(" · ") || undefined} />
-        <RankingCard title="渠道稳定" items={stabilityItems} rate formatValue={(value) => `${(value * 100).toFixed(2)}%`} summary={fresh ? `${stabilityItems.length} 个有效渠道` : undefined} loading={Boolean(dateRange) && statusResult?.key !== requestKey} error={statusResult?.key === requestKey ? statusResult.error : null} empty={!fresh ? "错误采集未就绪" : "样本不足"} footer={fresh ? [remaining(stabilityItems.length), excluded > 0 ? `${excluded} 个渠道样本不足` : null].filter(Boolean).join(" · ") || undefined : undefined} />
+        <RankingCard title="渠道稳定" items={stabilityItems} rate formatValue={(value) => `${(value * 100).toFixed(2)}%`} summary={fresh ? `${stabilityItems.length} 个有效渠道` : undefined} loading={statusLoading} error={statusError} empty={!fresh ? "错误采集未就绪" : "样本不足"} footer={fresh ? [remaining(stabilityItems.length), excluded > 0 ? `${excluded} 个渠道样本不足` : null].filter(Boolean).join(" · ") || undefined : undefined} />
       </div>
     </div>
   )

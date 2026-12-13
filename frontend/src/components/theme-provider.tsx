@@ -100,14 +100,17 @@ export function ThemeProvider({
     [storageKey]
   )
 
+  const mountedRef = React.useRef(false)
+
   const applyTheme = React.useCallback(
-    (nextTheme: Theme) => {
+    (nextTheme: Theme, suppressTransition = true) => {
       const root = document.documentElement
       const resolvedTheme =
         nextTheme === "system" ? getSystemTheme() : nextTheme
-      const restoreTransitions = disableTransitionOnChange
-        ? disableTransitionsTemporarily()
-        : null
+      const restoreTransitions =
+        suppressTransition && disableTransitionOnChange
+          ? disableTransitionsTemporarily()
+          : null
 
       root.classList.remove("light", "dark")
       root.classList.add(resolvedTheme)
@@ -120,7 +123,10 @@ export function ThemeProvider({
   )
 
   React.useEffect(() => {
-    applyTheme(theme)
+    // 首次挂载已完成内联首屏着色，跳过临时禁用过渡以消除 getComputedStyle 强制回流
+    const isInitial = !mountedRef.current
+    mountedRef.current = true
+    applyTheme(theme, !isInitial)
 
     if (theme !== "system") {
       return undefined
@@ -128,7 +134,7 @@ export function ThemeProvider({
 
     const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
     const handleChange = () => {
-      applyTheme("system")
+      applyTheme("system", true)
     }
 
     mediaQuery.addEventListener("change", handleChange)

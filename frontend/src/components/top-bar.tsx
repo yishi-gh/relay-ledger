@@ -5,7 +5,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet"
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
-import { CalendarDays, ChevronDown, Moon, RefreshCw, Sun } from "lucide-react"
+import { CalendarDays, ChevronDown, Download, Moon, RefreshCw, Sun } from "lucide-react"
 import type { DateRange, RangeType } from "@/lib/api"
 import { parseBeijingDateTime, formatBeijingDateTimeInput, validateCustomRange } from "@/lib/time-range"
 import { formatBeijingTime } from "@/lib/formatters"
@@ -22,6 +22,11 @@ interface TopBarProps {
   onTimeRangeChange: (range: RangeType, custom?: DateRange) => void
   onRefresh?: () => void
   refreshing?: boolean
+  onSync?: () => void
+  syncing?: boolean
+  syncDisabled?: boolean
+  syncTitle?: string
+  syncStatusText?: string | null
 }
 
 export function TopBar({
@@ -32,6 +37,11 @@ export function TopBar({
   onTimeRangeChange,
   onRefresh,
   refreshing = false,
+  onSync,
+  syncing = false,
+  syncDisabled = false,
+  syncTitle,
+  syncStatusText,
 }: TopBarProps) {
   const { theme, setTheme } = useTheme()
   const { isMobile } = useSidebar()
@@ -115,6 +125,32 @@ export function TopBar({
           </SheetContent>
         </Sheet>
 
+        {syncStatusText && (
+          <span
+            role="status"
+            aria-live="polite"
+            className="hidden lg:inline-flex max-w-52 truncate rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+            title={syncStatusText}
+          >
+            {syncStatusText}
+          </span>
+        )}
+
+        {onSync && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-[12px] gap-1 shrink-0"
+            onClick={onSync}
+            disabled={syncing || syncDisabled}
+            title={syncTitle ?? "强制向控制台与上游拉取最新数据"}
+            aria-label="同步上游"
+          >
+            <Download className={syncing ? "size-3.5 animate-pulse" : "size-3.5"} />
+            <span className="hidden sm:inline">{syncing ? "同步中…" : "同步上游"}</span>
+          </Button>
+        )}
+
         {onRefresh && (
           <Button
             variant="ghost"
@@ -122,6 +158,7 @@ export function TopBar({
             className="size-8 sm:size-7 shrink-0 text-muted-foreground hover:text-foreground"
             onClick={onRefresh}
             disabled={refreshing}
+            title="刷新当前视图（只读本地库）"
             aria-label="刷新数据"
           >
             <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} />

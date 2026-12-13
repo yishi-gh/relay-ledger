@@ -314,47 +314,66 @@ function parseResponse(value: unknown): Pick<SettingsSnapshot, "server" | "defau
 }
 
 async function requestSettings(init?: RequestInit): Promise<ReturnType<typeof parseResponse>> {
-  const response = await fetch(new URL("/api/settings", getApiBaseUrl()), {
-    ...init,
-    headers: { Accept: "application/json", ...init?.headers },
-    cache: "no-store",
-    credentials: "same-origin",
-  })
-  if (!response.ok) {
-    let message = `HTTP ${response.status}`
-    try {
-      const body = await response.json()
-      if (body?.error?.message) message = String(body.error.message)
-    } catch {
-      // 非 JSON 错误仍保留 HTTP 状态。
+  const controller = new AbortController()
+  const extSignal = init?.signal
+  const abort = () => controller.abort()
+  if (extSignal?.aborted) controller.abort()
+  extSignal?.addEventListener("abort", abort, { once: true })
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch(new URL("/api/settings", getApiBaseUrl()), {
+      ...init,
+      headers: { Accept: "application/json", ...init?.headers },
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`
+      try {
+        const body = await response.json()
+        if (body?.error?.message) message = String(body.error.message)
+      } catch {
+        // 非 JSON 错误仍保留 HTTP 状态。
+      }
+      if (response.status === 409) message = `共享设置已被其他人修改，请重新读取后再保存：${message}`
+      throw new ApiError(message, response.status)
     }
-    if (response.status === 409) message = `共享设置已被其他人修改，请重新读取后再保存：${message}`
-    throw new ApiError(message, response.status)
+    return parseResponse(await response.json())
+  } catch (error) {
+    extSignal?.throwIfAborted()
+    if (controller.signal.aborted) throw new Error("设置请求超时（15 秒），请重试", { cause: error })
+    throw error
+  } finally {
+    clearTimeout(timer)
+    extSignal?.removeEventListener("abort", abort)
   }
-  return parseResponse(await response.json())
 }
 
-export function loadServerSettings(): Promise<void> {
+export function loadServerSettings(options?: { silent?: boolean }): Promise<void> {
   if (loadRequest) return loadRequest
   if (snapshot.saving) return Promise.reject(new Error("共享设置正在保存，请保存完成后再读取"))
   const version = requestVersion
-  publish({ loading: true })
+  if (!options?.silent) publish({ loading: true })
   loadRequest = (async () => {
     try {
       const result = await requestSettings()
       if (version !== requestVersion) throw new Error("本次共享设置读取已被较新的保存取代，请重新读取")
       serverReady = true
       serverError = null
-      publish(result)
+      loadRequest = null
+      publish({ ...result, loading: false })
     } catch (error) {
-      if (version !== requestVersion) throw error
+      if (version !== requestVersion) {
+        loadRequest = null
+        if (snapshot.loading) publish({ loading: false })
+        throw error
+      }
       serverReady = false
       serverError = `共享设置读取失败，保存已禁用：${errorMessage(error)}`
-      publish()
-      throw error
-    } finally {
       loadRequest = null
       publish({ loading: false })
+      throw error
     }
   })()
   return loadRequest
@@ -375,15 +394,14 @@ export async function saveServerSettings(next: ServerSettings): Promise<void> {
     })
     serverReady = true
     serverError = null
-    publish(result)
-    schedulePoll()
+    publish({ ...result, saving: false })
+    if (pollSubscribers > 0) schedulePoll()
+    else triggerPendingSyncCheck()
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) serverReady = false
     serverError = `共享设置保存失败：${errorMessage(error)}`
-    publish()
-    throw error
-  } finally {
     publish({ saving: false })
+    throw error
   }
 }
 
@@ -393,31 +411,80 @@ function handleStorage(event: StorageEvent) {
   publish({ preferences: readPreferences(event.newValue) })
 }
 
+let pollSubscribers = 0
+let pendingCheckTimer: number | undefined
+
+function triggerPendingSyncCheck(attempts = 0) {
+  if (pendingCheckTimer !== undefined) window.clearTimeout(pendingCheckTimer)
+  if (typeof window === "undefined" || !listeners.size || pollSubscribers > 0) return
+  if (attempts >= 6 || serverError || snapshot.collector?.observedRevision === snapshot.revision) return
+  pendingCheckTimer = window.setTimeout(async () => {
+    if (typeof document !== "undefined" && document.hidden) return
+    try {
+      await loadServerSettings({ silent: true })
+    } catch {
+      return
+    }
+    triggerPendingSyncCheck(attempts + 1)
+  }, 5000)
+}
+
 function schedulePoll() {
   if (pollTimer !== undefined) window.clearTimeout(pollTimer)
-  if (!listeners.size) return
+  if (!listeners.size || pollSubscribers <= 0 || typeof window === "undefined") return
   const generation = pollGeneration
   const pending = snapshot.collector?.observedRevision !== snapshot.revision
   pollTimer = window.setTimeout(async () => {
-    try {
-      await loadServerSettings()
-    } catch {
-      // 失败已在 store 中显示；后台轮询按固定间隔重试。
-    } finally {
-      if (generation === pollGeneration) schedulePoll()
+    if (generation !== pollGeneration || pollSubscribers <= 0) return
+    if (typeof document === "undefined" || !document.hidden) {
+      try {
+        await loadServerSettings({ silent: true })
+      } catch {
+        // 失败已在 store 中显示；设置页轮询按固定间隔重试。
+      }
     }
+    if (generation === pollGeneration && pollSubscribers > 0) schedulePoll()
   }, pending && !serverError ? 5000 : 30000)
+}
+
+/** 仅在设置页挂载时开启设置状态轮询；页面隐藏时不发请求，卸载即清理。 */
+export function startSettingsPolling(): () => void {
+  if (typeof window === "undefined") return () => {}
+  pollSubscribers += 1
+  if (pendingCheckTimer !== undefined) {
+    window.clearTimeout(pendingCheckTimer)
+    pendingCheckTimer = undefined
+  }
+  const onVisibility = () => {
+    if (!document.hidden && pollSubscribers > 0) {
+      void loadServerSettings({ silent: true }).catch(() => {})
+      schedulePoll()
+    }
+  }
+  if (pollSubscribers === 1) {
+    pollGeneration += 1
+    document.addEventListener("visibilitychange", onVisibility)
+    void loadServerSettings({ silent: true }).then(schedulePoll, schedulePoll)
+  }
+  return () => {
+    pollSubscribers = Math.max(0, pollSubscribers - 1)
+    if (pollSubscribers === 0) {
+      pollGeneration += 1
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+      pollTimer = undefined
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   if (listeners.size === 1 && typeof window !== "undefined") {
-    const generation = ++pollGeneration
     window.addEventListener("storage", handleStorage)
-    const afterLoad = () => {
-      if (generation === pollGeneration) schedulePoll()
+    // 应用启动时只做一次静默初始化拉取，不再开启全局常驻后台轮询。
+    if (!serverReady && !loadRequest) {
+      void loadServerSettings({ silent: true }).catch(() => {})
     }
-    void loadServerSettings().then(afterLoad, afterLoad)
   }
   return () => {
     listeners.delete(listener)
@@ -425,6 +492,8 @@ function subscribe(listener: () => void): () => void {
       pollGeneration += 1
       if (pollTimer !== undefined) window.clearTimeout(pollTimer)
       pollTimer = undefined
+      if (pendingCheckTimer !== undefined) window.clearTimeout(pendingCheckTimer)
+      pendingCheckTimer = undefined
       window.removeEventListener("storage", handleStorage)
     }
   }

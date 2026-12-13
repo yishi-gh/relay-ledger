@@ -22,6 +22,10 @@ import { SiteLogo } from "@/components/site-logo"
 
 interface ChannelRoutesViewProps {
   refreshKey?: number
+  routesData?: ChannelRoutesPayload | null
+  loading?: boolean
+  error?: string | null
+  onRefresh?: () => void
 }
 
 const ITEM_HEIGHT = 28
@@ -264,10 +268,16 @@ export function getRouteHighlights(
   return { nodeIds, edgeIds }
 }
 
-export function ChannelRoutesView({ refreshKey }: ChannelRoutesViewProps) {
-  const [data, setData] = React.useState<ChannelRoutesPayload | null>(null)
-  const [loading, setLoading] = React.useState(true)
-  const [fetchError, setFetchError] = React.useState<string | null>(null)
+export function ChannelRoutesView({
+  refreshKey,
+  routesData,
+  loading: externalLoading = false,
+  error: externalError = null,
+  onRefresh,
+}: ChannelRoutesViewProps) {
+  const [localData, setLocalData] = React.useState<ChannelRoutesPayload | null>(null)
+  const [localLoading, setLocalLoading] = React.useState(true)
+  const [localFetchError, setLocalFetchError] = React.useState<string | null>(null)
   const [retrySeq, setRetrySeq] = React.useState(0)
 
   // 筛选状态（模型支持搜索，但不作画布独立列）
@@ -281,32 +291,41 @@ export function ChannelRoutesView({ refreshKey }: ChannelRoutesViewProps) {
   const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null)
 
   const handleManualRefresh = React.useCallback(() => {
-    setLoading(true)
+    if (onRefresh) {
+      onRefresh()
+      return
+    }
+    setLocalLoading(true)
     setRetrySeq((s) => s + 1)
-  }, [])
+  }, [onRefresh])
 
-  // 统一数据拉取逻辑（AbortController 保护）
+  // 统一数据拉取逻辑（外部传入 routesData 时跳过重复拉取）
   React.useEffect(() => {
+    if (routesData !== undefined) return
     const controller = new AbortController()
 
     fetchChannelRoutes({ signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return
-        setData(res)
-        setFetchError(null)
-        setLoading(false)
+        setLocalData(res)
+        setLocalFetchError(null)
+        setLocalLoading(false)
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
-          setFetchError(e instanceof Error ? e.message : String(e))
-          setLoading(false)
+          setLocalFetchError(e instanceof Error ? e.message : String(e))
+          setLocalLoading(false)
         }
       })
 
     return () => {
       controller.abort()
     }
-  }, [refreshKey, retrySeq])
+  }, [refreshKey, retrySeq, routesData])
+
+  const data = routesData !== undefined ? routesData : localData
+  const loading = routesData !== undefined ? Boolean(externalLoading && !data) : localLoading
+  const fetchError = routesData !== undefined ? externalError : localFetchError
 
   // 容器尺寸响应式探测 (ResizeObserver)
   const [scrollportEl, setScrollportEl] = React.useState<HTMLDivElement | null>(null)
