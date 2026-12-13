@@ -13,6 +13,7 @@ import { Activity, AlertTriangle, HeartPulse, Inbox } from "lucide-react"
 import { formatBeijingShort, formatNumber } from "@/lib/formatters"
 import { StatusMatrix } from "@/components/charts/status-matrix"
 import { KpiCard } from "@/components/kpi-card"
+import { ZERO_TONE_CLASS, numericToneClass } from "@/components/table-utils"
 import {
   fetchStatus,
   type DateRange,
@@ -338,8 +339,10 @@ export function HealthView({
                       )}
                     </TableCell>
 
-                    <TableCell className="px-2 py-0 h-8 align-middle text-right font-mono tabular-nums text-[13px] leading-[18px] text-foreground" style={{ width: "65px" }}>
-                      {formatNumber(component.requests ?? null)}
+                    <TableCell className="px-2 py-0 h-8 align-middle text-right font-mono tabular-nums text-[13px] leading-[18px]" style={{ width: "65px" }}>
+                      <span className={numericToneClass(component.requests ?? null)}>
+                        {formatNumber(component.requests ?? null)}
+                      </span>
                     </TableCell>
 
                     <TableCell className="px-2 py-0 h-8 align-middle text-right font-mono tabular-nums text-[13px] leading-[18px]" style={{ width: "60px" }}>
@@ -347,7 +350,7 @@ export function HealthView({
                         className={cn(
                           (component.errors ?? 0) > 0
                             ? "text-rose-600 dark:text-rose-400 font-semibold"
-                            : "text-muted-foreground"
+                            : ZERO_TONE_CLASS
                         )}
                       >
                         {formatNumber(component.errors ?? null)}

@@ -16,34 +16,50 @@ export function formatTokenCn(v: number | null | undefined): string {
   return formatTokens(v)
 }
 
-/** 缓存率三档色阶：根据配置 good / warn 动态着色 */
+export const ZERO_TONE_CLASS = "text-muted-foreground/65 font-normal"
+
+export function isZeroOrEmpty(value: number | null | undefined): boolean {
+  return value == null || !Number.isFinite(value) || value === 0
+}
+
+export function numericToneClass(
+  value: number | null | undefined,
+  activeClass = "text-foreground"
+): string {
+  return isZeroOrEmpty(value) ? ZERO_TONE_CLASS : activeClass
+}
+
+/** 缓存率三档色阶：零值灰化降噪，非零根据配置 good / warn 动态着色 */
 export function cacheToneClass(
   rate: number | null | undefined,
   thresholds = getServerSettings().monitoring.cacheRate
 ): string {
   if (rate == null || isNaN(rate)) return "text-muted-foreground"
+  if (rate === 0) return ZERO_TONE_CLASS
   if (rate >= thresholds.good) return "text-emerald-600 dark:text-emerald-400 font-medium"
   if (rate >= thresholds.warn) return "text-amber-600 dark:text-amber-400 font-medium"
   return "text-rose-600 dark:text-rose-400 font-medium"
 }
 
-/** P50 延迟三档色阶：根据配置 goodMs / warnMs 动态着色 */
+/** P50 延迟三档色阶：零值灰化降噪，非零根据配置 goodMs / warnMs 动态着色 */
 export function latencyP50ToneClass(
   ms: number | null | undefined,
   thresholds = getServerSettings().monitoring.latencyP50
 ): string {
   if (ms == null || isNaN(ms) || ms < 0) return "text-muted-foreground"
+  if (ms === 0) return ZERO_TONE_CLASS
   if (ms <= thresholds.goodMs) return "text-emerald-600 dark:text-emerald-400 font-medium"
   if (ms <= thresholds.warnMs) return "text-amber-600 dark:text-amber-400 font-medium"
   return "text-rose-600 dark:text-rose-400 font-medium"
 }
 
-/** P95 延迟三档色阶：根据配置 goodMs / warnMs 动态着色 */
+/** P95 延迟三档色阶：零值灰化降噪，非零根据配置 goodMs / warnMs 动态着色 */
 export function latencyP95ToneClass(
   ms: number | null | undefined,
   thresholds = getServerSettings().monitoring.latencyP95
 ): string {
   if (ms == null || isNaN(ms) || ms < 0) return "text-muted-foreground"
+  if (ms === 0) return ZERO_TONE_CLASS
   if (ms <= thresholds.goodMs) return "text-emerald-600 dark:text-emerald-400 font-medium"
   if (ms <= thresholds.warnMs) return "text-amber-600 dark:text-amber-400 font-medium"
   return "text-rose-600 dark:text-rose-400 font-medium"

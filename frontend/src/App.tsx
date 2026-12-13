@@ -72,7 +72,9 @@ import { bucketLabel, getTimeRangeKey, validateCustomRange } from "@/lib/time-ra
 const CHANNEL_COLOR_MAP: Record<string, string> = {}
 
 function registerChannelColors(channelIds: string[]) {
-  const missing = channelIds.filter((id) => CHANNEL_COLOR_MAP[id] === undefined).sort()
+  const missing = [...new Set(channelIds)]
+    .filter((id) => CHANNEL_COLOR_MAP[id] === undefined)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   for (const id of missing) {
     const index = Object.keys(CHANNEL_COLOR_MAP).length
     CHANNEL_COLOR_MAP[id] = `var(--chart-${(index % 12) + 1})`
@@ -80,7 +82,11 @@ function registerChannelColors(channelIds: string[]) {
 }
 
 function getChannelColor(channelId: number): string {
-  return CHANNEL_COLOR_MAP[String(channelId)] || "var(--muted-foreground)"
+  const key = String(channelId)
+  if (CHANNEL_COLOR_MAP[key] === undefined) {
+    registerChannelColors([key])
+  }
+  return CHANNEL_COLOR_MAP[key]
 }
 
 const VALID_VIEWS: ViewKey[] = [
@@ -496,7 +502,13 @@ export function App() {
   }, [timeRange, currentOverview, currentProfit, currentTrend, profitAgg])
 
   const activeChannels = React.useMemo(() => {
-    if (!currentProfit) return []
+    const shareIds = (overviewPayload?.channel_shares?.rows ?? []).map((channel) =>
+      String(channel.channel_id)
+    )
+    if (!currentProfit) {
+      if (shareIds.length > 0) registerChannelColors(shareIds)
+      return []
+    }
     const list = (currentProfit.series.revenue_by_channel ?? [])
       .map((channel) => ({
         key: `channel:${channel.channel_id}`,
@@ -506,9 +518,9 @@ export function App() {
       }))
       .filter((channel) => channel.revenue > 0)
       .sort((a, b) => b.revenue - a.revenue || a.channel_id - b.channel_id)
-    registerChannelColors(list.map((c) => c.key))
+    registerChannelColors([...list.map((c) => String(c.channel_id)), ...shareIds])
     return list
-  }, [currentProfit])
+  }, [currentProfit, overviewPayload?.channel_shares])
 
   const trendChartData = React.useMemo(() => {
     if (!currentProfit || activeChannels.length === 0) return []

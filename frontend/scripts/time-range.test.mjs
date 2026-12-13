@@ -823,6 +823,14 @@ test("总览售出结构按渠道生成分桶序列", async () => {
     "fullLabel",
     "label",
   ])
+  const channelColors = overview.activeChannels.map((channel) => overview.getChannelColor(channel.channel_id))
+  for (const color of channelColors) {
+    assert.match(color, /^var\(--chart-\d+\)$/)
+  }
+  assert.equal(new Set(channelColors).size, 3)
+  const fallbackColor = overview.getChannelColor(99)
+  assert.notEqual(fallbackColor, "var(--muted-foreground)")
+  assert.match(fallbackColor, /^var\(--chart-\d+\)$/)
 })
 
 test("视图读取分别报告超时与 HTTP 错误，切换时间范围取消旧请求", async () => {
@@ -892,4 +900,32 @@ test("HealthView 直接使用 computeRange 的窗口，24h/7d 不再重锚起点
     assert.equal(Number(request.url.searchParams.get("to")), dateRange.to, `${item.name} to`)
     assert.equal(request.url.searchParams.get("bucket"), item.bucket, `${item.name} bucket`)
   }
+})
+
+test("详情表格零值与无效值样式助手返回统一弱化灰阶", () => {
+  const utils = runtime().load("src/components/table-utils.ts")
+  assert.equal(utils.isZeroOrEmpty(0), true)
+  assert.equal(utils.isZeroOrEmpty(null), true)
+  assert.equal(utils.isZeroOrEmpty(undefined), true)
+  assert.equal(utils.isZeroOrEmpty(Number.NaN), true)
+  assert.equal(utils.isZeroOrEmpty(0.5), false)
+  assert.equal(utils.isZeroOrEmpty(-1), false)
+
+  assert.equal(utils.numericToneClass(0), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.numericToneClass(null), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.numericToneClass(undefined), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.numericToneClass(42), "text-foreground")
+  assert.equal(utils.numericToneClass(-5, "text-destructive font-semibold"), "text-destructive font-semibold")
+
+  assert.equal(utils.cacheToneClass(0), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.cacheToneClass(null), "text-muted-foreground")
+  assert.notEqual(utils.cacheToneClass(0.8), utils.ZERO_TONE_CLASS)
+
+  assert.equal(utils.latencyP50ToneClass(0), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.latencyP50ToneClass(null), "text-muted-foreground")
+  assert.notEqual(utils.latencyP50ToneClass(450), utils.ZERO_TONE_CLASS)
+
+  assert.equal(utils.latencyP95ToneClass(0), utils.ZERO_TONE_CLASS)
+  assert.equal(utils.latencyP95ToneClass(-1), "text-muted-foreground")
+  assert.notEqual(utils.latencyP95ToneClass(1200), utils.ZERO_TONE_CLASS)
 })

@@ -415,6 +415,7 @@ export function ComposedSvgChart<T extends ChartDatum>({
                     const h = Math.max(1, Math.abs(y2 - y1))
                     const isActive = hovered?.idx === idx
                     const clampedTop = Math.min(top, zeroY)
+                    const showDivider = group.items.length > 1 && singleBarW >= 6 && h >= 3
                     return (
                       <rect
                         key={`${s.key}-${idx}`}
@@ -425,6 +426,8 @@ export function ComposedSvgChart<T extends ChartDatum>({
                         rx={group.items.length === 1 ? 2 : 0.5}
                         fill={s.color}
                         fillOpacity={hovered === null || isActive ? 0.92 : 0.72}
+                        stroke={showDivider ? "var(--card)" : undefined}
+                        strokeWidth={showDivider ? 0.5 : undefined}
                       />
                     )
                   })
@@ -457,6 +460,7 @@ export function ComposedSvgChart<T extends ChartDatum>({
                 })
                 const segs = buildLineSegments(pts)
                 const activePt = hovered !== null ? pts[hovered.idx] : null
+                const showAllDots = data.length <= 48
                 return (
                   <g key={`line-${s.key}`}>
                     {segs.map((d, pIdx) => (
@@ -471,6 +475,22 @@ export function ComposedSvgChart<T extends ChartDatum>({
                         strokeLinejoin="round"
                       />
                     ))}
+                    {pts.map((pt, idx) => {
+                      if (!pt || hovered?.idx === idx) return null
+                      const isolated = !pts[idx - 1] && !pts[idx + 1]
+                      if (!showAllDots && !isolated) return null
+                      return (
+                        <circle
+                          key={`dot-${idx}`}
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={2.2}
+                          fill={s.color}
+                          stroke="var(--card)"
+                          strokeWidth={1}
+                        />
+                      )
+                    })}
                     {activePt ? (
                       <circle
                         cx={activePt.x}

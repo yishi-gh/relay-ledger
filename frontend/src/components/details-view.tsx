@@ -26,12 +26,14 @@ import {
 } from "@/lib/formatters"
 import { getServerSettings } from "@/lib/settings"
 import {
+  ZERO_TONE_CLASS,
   formatLatency,
   formatTokenCn,
   formatTps,
   latencyP50ToneClass,
   cacheToneClass,
   latencyP95ToneClass,
+  numericToneClass,
 } from "@/components/table-utils"
 import {
   type SortState,
@@ -208,7 +210,7 @@ function loadVisibleKeys(
   return defaultKeys
 }
 
-/** 毛利率沿用正绿、负红、零中性的色彩。 */
+/** 毛利率沿用正绿、负红、零值降灰。 */
 function renderCompactMargin(value: number | null | undefined): React.ReactNode {
   if (value == null || isNaN(value)) {
     return <span className="text-muted-foreground">—</span>
@@ -223,7 +225,7 @@ function renderCompactMargin(value: number | null | undefined): React.ReactNode 
           ? "text-emerald-600 dark:text-emerald-400 font-medium"
           : isNegative
           ? "text-rose-600 dark:text-rose-400 font-medium"
-          : "text-muted-foreground font-medium"
+          : ZERO_TONE_CLASS
       )}
     >
       {formatPercent(value)}
@@ -656,17 +658,27 @@ export function DetailsView({
                                 row.revenue == null || isNaN(row.revenue) ? (
                                   <span className="text-muted-foreground">—</span>
                                 ) : (
-                                  <span className="font-mono tabular-nums text-[13px] leading-[18px] font-semibold text-foreground">
+                                  <span className={cn("font-mono tabular-nums text-[13px] leading-[18px]", numericToneClass(row.revenue, "font-semibold text-foreground"))}>
                                     {formatCurrency(row.revenue)}
                                   </span>
                                 )
                               break
                             case "requests":
-                              content = formatNumber(row.requests)
+                              content = (
+                                <span className={numericToneClass(row.requests)}>
+                                  {formatNumber(row.requests)}
+                                </span>
+                              )
                               break
-                            case "tokens":
-                              content = formatTokenCn(row.tokens ?? row.tokens_total)
+                            case "tokens": {
+                              const tok = row.tokens ?? row.tokens_total
+                              content = (
+                                <span className={numericToneClass(tok)}>
+                                  {formatTokenCn(tok)}
+                                </span>
+                              )
                               break
+                            }
                             case "margin":
                               content = renderCompactMargin(row.margin_pct ?? row.margin)
                               break
@@ -686,7 +698,9 @@ export function DetailsView({
                                   —
                                 </span>
                               ) : (
-                                formatTps(row.tps)
+                                <span className={numericToneClass(row.tps)}>
+                                  {formatTps(row.tps)}
+                                </span>
                               )
                               break
                             case "cache": {
@@ -723,11 +737,11 @@ export function DetailsView({
                             }
                             case "per_1e8":
                               content = row.top_model?.per_1e8 != null ? (
-                                <span className="font-mono tabular-nums text-[13px] leading-[18px]" title={row.top_model.model}>
+                                <span className={cn("font-mono tabular-nums text-[13px] leading-[18px]", numericToneClass(row.top_model.per_1e8))} title={row.top_model.model}>
                                   {formatCurrency(row.top_model.per_1e8)}
                                 </span>
                               ) : (
-                                "—"
+                                <span className="text-muted-foreground">—</span>
                               )
                               break
                             case "last":
@@ -795,16 +809,24 @@ export function DetailsView({
                               group.revenue == null || isNaN(group.revenue) ? (
                                 <span className="text-muted-foreground">—</span>
                               ) : (
-                                <span className="font-mono tabular-nums text-[13px] leading-[18px] font-semibold text-foreground">
+                                <span className={cn("font-mono tabular-nums text-[13px] leading-[18px]", numericToneClass(group.revenue, "font-semibold text-foreground"))}>
                                   {formatCurrency(group.revenue)}
                                 </span>
                               )
                             break
                           case "requests":
-                            content = formatNumber(group.requests)
+                            content = (
+                              <span className={numericToneClass(group.requests)}>
+                                {formatNumber(group.requests)}
+                              </span>
+                            )
                             break
                           case "tokens":
-                            content = formatTokenCn(group.tokens)
+                            content = (
+                              <span className={numericToneClass(group.tokens)}>
+                                {formatTokenCn(group.tokens)}
+                              </span>
+                            )
                             break
                           case "margin":
                             content = renderCompactMargin(group.margin_pct ?? group.margin)
@@ -812,16 +834,22 @@ export function DetailsView({
                           case "status":
                             content = group.status ? renderUpstreamStatusBadge(group.status) : <span className="text-muted-foreground">—</span>
                             break
-                          case "channels":
+                          case "channels": {
+                            const chCount = group.channels ?? 0
                             content = (
-                              <span className="font-mono tabular-nums text-[13px] leading-[18px]">
-                                {group.channels ?? 0}{" "}
-                                <span className="text-[12px] font-sans text-muted-foreground">个</span>
+                              <span className={cn("font-mono tabular-nums text-[13px] leading-[18px]", numericToneClass(chCount))}>
+                                {chCount}{" "}
+                                <span className={cn("text-[12px] font-sans", chCount === 0 ? ZERO_TONE_CLASS : "text-muted-foreground")}>个</span>
                               </span>
                             )
                             break
+                          }
                           case "tps":
-                            content = formatTps(group.tps)
+                            content = (
+                              <span className={numericToneClass(group.tps)}>
+                                {formatTps(group.tps)}
+                              </span>
+                            )
                             break
                           case "cache": {
                             const thresholds = getServerSettings().monitoring.cacheRate
@@ -857,11 +885,11 @@ export function DetailsView({
                           }
                           case "per_1e8":
                             content = group.top_model?.per_1e8 != null ? (
-                              <span className="font-mono tabular-nums text-[13px] leading-[18px]" title={group.top_model.model}>
+                              <span className={cn("font-mono tabular-nums text-[13px] leading-[18px]", numericToneClass(group.top_model.per_1e8))} title={group.top_model.model}>
                                 {formatCurrency(group.top_model.per_1e8)}
                               </span>
                             ) : (
-                              "—"
+                              <span className="text-muted-foreground">—</span>
                             )
                             break
                           case "last":

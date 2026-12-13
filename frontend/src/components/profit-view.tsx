@@ -22,6 +22,7 @@ import {
   sortRows,
   getSortHeaderAttrs,
 } from "@/lib/table-sort"
+import { numericToneClass } from "@/components/table-utils"
 import { cn } from "@/lib/utils"
 import * as React from "react"
 import type { RangeType } from "@/lib/api"
@@ -524,30 +525,47 @@ export function ProfitView({
                           {site.name}
                         </span>
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-[14px] leading-[20px] font-semibold text-foreground py-[9px] px-2.5">
+                      <TableCell
+                        className={cn(
+                          "text-right font-mono tabular-nums text-[14px] leading-[20px] py-[9px] px-2.5",
+                          numericToneClass(site.revenue, "font-semibold text-foreground")
+                        )}
+                      >
                         {formatCurrency(site.revenue)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-muted-foreground text-[14px] leading-[20px] py-[9px] px-2.5">
+                      <TableCell
+                        className={cn(
+                          "text-right font-mono tabular-nums text-[14px] leading-[20px] py-[9px] px-2.5",
+                          numericToneClass(site.credits, "text-muted-foreground")
+                        )}
+                      >
                         {formatCurrency(site.credits)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-[14px] leading-[20px] font-semibold text-foreground py-[9px] px-2.5">
+                      <TableCell
+                        className={cn(
+                          "text-right font-mono tabular-nums text-[14px] leading-[20px] py-[9px] px-2.5",
+                          numericToneClass(site.cost, "font-semibold text-foreground")
+                        )}
+                      >
                         {formatCurrency(site.cost)}
                       </TableCell>
                       <TableCell
-                        className={`text-right font-mono tabular-nums text-[14px] leading-[20px] font-semibold py-[9px] px-2.5 ${
+                        className={cn(
+                          "text-right font-mono tabular-nums text-[14px] leading-[20px] py-[9px] px-2.5",
                           site.profit != null && site.profit < 0
-                            ? "text-destructive"
-                            : "text-foreground"
-                        }`}
+                            ? "text-destructive font-semibold"
+                            : numericToneClass(site.profit, "font-semibold text-foreground")
+                        )}
                       >
                         {formatCurrency(site.profit)}
                       </TableCell>
                       <TableCell
-                        className={`text-right font-mono tabular-nums text-[14px] leading-[20px] font-semibold py-[9px] px-2.5 ${
+                        className={cn(
+                          "text-right font-mono tabular-nums text-[14px] leading-[20px] py-[9px] px-2.5",
                           site.margin != null && site.margin < 0
-                            ? "text-destructive"
-                            : "text-foreground"
-                        }`}
+                            ? "text-destructive font-semibold"
+                            : numericToneClass(site.margin, "font-semibold text-foreground")
+                        )}
                       >
                         {formatPercent(site.margin)}
                       </TableCell>

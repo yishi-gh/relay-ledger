@@ -25,6 +25,7 @@ import {
   getSortHeaderAttrs,
 } from "@/lib/table-sort"
 import { ColPicker, type ColumnItem } from "@/components/col-picker"
+import { ZERO_TONE_CLASS, numericToneClass } from "@/components/table-utils"
 import { cn } from "@/lib/utils"
 import type { CapitalAccount, CapitalPayload, DateRange, ProfitQuality, ProfitSite, RangeType } from "@/lib/api"
 import type { UpstreamAccount } from "@/lib/api-types"
@@ -670,7 +671,7 @@ export function UpstreamsView({ timeRange, accounts, capital, profitSites, quali
                           break
                         }
                         case "latest_balance":
-                          content = <span className="font-semibold" title={row.funding?.status === "missing_balance" ? "缺失总计余额" : undefined}>{formatCurrency(row.funding?.balance)}</span>
+                          content = <span className={numericToneClass(row.funding?.balance, "font-semibold")} title={row.funding?.status === "missing_balance" ? "缺失总计余额" : undefined}>{formatCurrency(row.funding?.balance)}</span>
                           break
                         case "runway_days": {
                           const days = row.funding?.runway_days
@@ -678,14 +679,14 @@ export function UpstreamsView({ timeRange, accounts, capital, profitSites, quali
                           break
                         }
                         case "daily_avg_7d":
-                          content = formatCurrency(row.funding?.daily_avg_7d)
+                          content = <span className={numericToneClass(row.funding?.daily_avg_7d)}>{formatCurrency(row.funding?.daily_avg_7d)}</span>
                           break
                         case "revenue":
-                          content = formatCurrency(row.ledger?.revenue)
+                          content = <span className={numericToneClass(row.ledger?.revenue)}>{formatCurrency(row.ledger?.revenue)}</span>
                           break
                         case "balance":
                           content = (
-                            <span className="font-semibold text-foreground">
+                            <span className={numericToneClass(row.closing_balance, "font-semibold text-foreground")}>
                               {formatCurrency(row.closing_balance)}
                             </span>
                           )
@@ -693,17 +694,17 @@ export function UpstreamsView({ timeRange, accounts, capital, profitSites, quali
                         case "credits":
                           content =
                             row.status === "unavailable" || row.status === "unconfigured"
-                              ? "—"
-                              : formatCurrency(row.credits)
+                              ? <span className="text-muted-foreground">—</span>
+                              : <span className={numericToneClass(row.credits)}>{formatCurrency(row.credits)}</span>
                           break
                         case "cost":
-                          content = formatCurrency(row.ledger?.cost)
+                          content = <span className={numericToneClass(row.ledger?.cost)}>{formatCurrency(row.ledger?.cost)}</span>
                           break
                         case "funding_cost":
-                          content = <span title="资金口径；可能仅含部分时段">{formatCurrency(row.funding?.cost_range)}</span>
+                          content = <span className={numericToneClass(row.funding?.cost_range)} title="资金口径；可能仅含部分时段">{formatCurrency(row.funding?.cost_range)}</span>
                           break
                         case "profit":
-                          content = <span className={row.ledger?.profit != null && row.ledger.profit < 0 ? "text-rose-600 dark:text-rose-400" : undefined}>{formatCurrency(row.ledger?.profit)}</span>
+                          content = <span className={row.ledger?.profit != null && row.ledger.profit < 0 ? "text-rose-600 dark:text-rose-400" : numericToneClass(row.ledger?.profit)}>{formatCurrency(row.ledger?.profit)}</span>
                           break
                         case "margin_pct":
                           content = (
@@ -714,7 +715,7 @@ export function UpstreamsView({ timeRange, accounts, capital, profitSites, quali
                                   ? "text-emerald-600 dark:text-emerald-400 font-medium"
                                 : row.ledger?.margin != null && row.ledger.margin < 0
                                   ? "text-rose-600 dark:text-rose-400 font-medium"
-                                  : "text-muted-foreground"
+                                  : ZERO_TONE_CLASS
                               )}
                             >
                               {formatPercent(row.ledger?.margin)}
@@ -730,26 +731,31 @@ export function UpstreamsView({ timeRange, accounts, capital, profitSites, quali
                           break
                         }
                         case "reported_spend":
-                          content = formatCurrency(row.reported_spend_range)
+                          content = <span className={numericToneClass(row.reported_spend_range)}>{formatCurrency(row.reported_spend_range)}</span>
                           break
                         case "reported_today":
-                          content = formatCurrency(row.reported_consumption)
+                          content = <span className={numericToneClass(row.reported_consumption)}>{formatCurrency(row.reported_consumption)}</span>
                           break
                         case "consumption":
-                          content = formatCurrency(row.consumption)
+                          content = <span className={numericToneClass(row.consumption)}>{formatCurrency(row.consumption)}</span>
                           break
                         case "channels": {
                           const autoCount = row.auto_channels?.length ?? 0
+                          const totalCount = row.channels_total ?? row.channels?.length ?? 0
+                          const liveCount = row.channels_live ?? totalCount
                           const baseText =
                             row.channels_live != null
-                              ? `${row.channels_live} / ${row.channels_total ?? row.channels?.length ?? 0}`
-                              : String(row.channels?.length ?? 0)
+                              ? `${row.channels_live} / ${totalCount}`
+                              : String(totalCount)
                           const autoTooltip = autoCount > 0
                             ? `关联渠道: ${baseText} (含 ${autoCount} 个自动关联渠道)`
                             : undefined
 
                           content = (
-                            <span title={autoTooltip}>
+                            <span
+                              className={liveCount === 0 && totalCount === 0 ? ZERO_TONE_CLASS : undefined}
+                              title={autoTooltip}
+                            >
                               {baseText}
                             </span>
                           )

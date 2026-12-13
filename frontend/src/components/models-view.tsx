@@ -15,7 +15,7 @@ import {
   formatNumber,
   formatPercent,
 } from "@/lib/formatters"
-import { formatTokenCn } from "@/components/table-utils"
+import { formatTokenCn, numericToneClass } from "@/components/table-utils"
 import {
   type SortState,
   type AccessorMap,
@@ -361,7 +361,10 @@ export function ModelsView({
                               return (
                                 <TableCell
                                   key={col.key}
-                                  className="text-right font-mono tabular-nums text-[14px] leading-[20px] font-semibold text-foreground px-3 py-1 whitespace-nowrap"
+                                  className={cn(
+                                    "text-right font-mono tabular-nums text-[14px] leading-[20px] px-3 py-1 whitespace-nowrap",
+                                    numericToneClass(row.revenue, "font-semibold text-foreground")
+                                  )}
                                 >
                                   {formatCurrency(row.revenue)}
                                 </TableCell>
@@ -371,7 +374,10 @@ export function ModelsView({
                               return (
                                 <TableCell
                                   key={col.key}
-                                  className="text-right font-mono tabular-nums text-[14px] leading-[20px] text-muted-foreground px-3 py-1 whitespace-nowrap"
+                                  className={cn(
+                                    "text-right font-mono tabular-nums text-[14px] leading-[20px] px-3 py-1 whitespace-nowrap",
+                                    numericToneClass(row.share, "text-muted-foreground")
+                                  )}
                                 >
                                   {formatPercent(row.share)}
                                 </TableCell>
@@ -381,7 +387,10 @@ export function ModelsView({
                               return (
                                 <TableCell
                                   key={col.key}
-                                  className="text-right font-mono tabular-nums text-[14px] leading-[20px] text-foreground px-3 py-1 whitespace-nowrap"
+                                  className={cn(
+                                    "text-right font-mono tabular-nums text-[14px] leading-[20px] px-3 py-1 whitespace-nowrap",
+                                    numericToneClass(row.requests, "text-foreground")
+                                  )}
                                 >
                                   {formatNumber(row.requests)}
                                 </TableCell>
@@ -391,7 +400,10 @@ export function ModelsView({
                               return (
                                 <TableCell
                                   key={col.key}
-                                  className="text-right font-mono tabular-nums text-[14px] leading-[20px] text-foreground px-3 py-1 whitespace-nowrap"
+                                  className={cn(
+                                    "text-right font-mono tabular-nums text-[14px] leading-[20px] px-3 py-1 whitespace-nowrap",
+                                    numericToneClass(row.tokens, "text-foreground")
+                                  )}
                                   title={row.tokens == null ? "—" : formatNumber(row.tokens)}
                                 >
                                   {formatTokenCn(row.tokens)}
@@ -402,7 +414,10 @@ export function ModelsView({
                               return (
                                 <TableCell
                                   key={col.key}
-                                  className="text-right font-mono tabular-nums text-[14px] leading-[20px] text-foreground px-3 py-1 whitespace-nowrap"
+                                  className={cn(
+                                    "text-right font-mono tabular-nums text-[14px] leading-[20px] px-3 py-1 whitespace-nowrap",
+                                    numericToneClass(row.per_1e8, "text-foreground")
+                                  )}
                                 >
                                   {formatCurrency(row.per_1e8)}
                                 </TableCell>
