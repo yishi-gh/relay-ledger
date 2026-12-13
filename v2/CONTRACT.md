@@ -16,38 +16,46 @@
 - 分页参数为整数；`page` 最小 1，`page_size` 范围 1..200，超过 200 收敛为 200。
 - API 错误响应统一为 `{"error":{"code":"...","message":"..."}}`。参数错误为 400，未知接口为 404，方法不允许为 405，服务端异常为 500；静态文件的 404 / 503 为纯文本。
 - 业务 JSON 响应统一 `Cache-Control: no-store`；站点图标的 404 JSON 是例外，使用 6 小时私有负缓存。业务接口成功响应可带 `X-Cache: HIT|MISS`；未知接口和普通错误响应不缓存。
-- `API_ROUTES` 中的业务接口响应有进程内缓存：key 为完整路径、查询串、渠道归属快照版本与相关采集资源完成版本，默认 TTL 60 秒、最多 200 条，`API_CACHE_TTL_MS=0` 可关闭；`/api/healthz` 不缓存。采集完成（含部分失败）后相关缓存失效；设置 PATCH 成功后清空缓存。设置、采集刷新、服务状态与站点图标不经过这张缓存表。
+- `API_ROUTES` 中的业务接口响应有进程内缓存：key 包含完整路径、查询串、rollup/快照/配置版本（`api.cacheVersion()`）以及相关采集资源完成版本（`/api/view` 对 `range=today`、`name=system`、`name=routes` 额外按分钟切片）；默认 `API_CACHE_TTL_MS=900_000`（15 分钟，与采集周期一致）、最多 200 条，`API_CACHE_TTL_MS=0` 可关闭；`/api/healthz` 不缓存。服务启动后在 `WARMUP !== '0'` 时后台预热 `/api/view?name=overview&range=24h` 与 `7d`；采集完成（含部分失败）与设置 PATCH 成功后缓存自动失效或清空。设置、采集刷新、服务状态与站点图标不经过这张缓存表。
+- 条件传输编码与协商缓存：客户端携带 `Accept-Encoding: gzip` 且响应体 `≥ 1024` 字节时，API 与可压缩静态资源返回 gzip（`level: 5`）及 `Vary: Accept-Encoding`；非不可变静态文件带弱 `ETag`（基于大小与 mtime），命中 `If-None-Match` 返回 `304 Not Modified`。
 
 ## 端点索引
 
-以下共 20 个路径，覆盖 `v2/server.mjs` 的 16 个 `API_ROUTES` 与 4 个独立处理路径。
+以下共 21 个路径，覆盖 `v2/server.mjs` 的 17 个 `API_ROUTES` 与 4 个独立处理路径。
 
 | # | 方法与路径 | 说明 |
 | --- | --- | --- |
 | 1 | `GET/HEAD /api/meta` | 字段含 `site`、`source`、`min_t`、`max_t`、`rows`、`currency`、`quota_per_unit`、`site_name`、`base_url`；不含 `preview` 字段 |
-| 2 | `GET/HEAD /api/overview?from=&to=` | 收入、配额、请求、token、缓存率、延迟、上游成本与毛利 |
-| 3 | `GET/HEAD /api/trend?from=&to=&granularity=day\|hour` | 北京时间的收入 / 请求趋势；缺省 `day` |
-| 4 | `GET/HEAD /api/profit?from=&to=&granularity=day\|hour` | 账户盈利、渠道售出、未映射渠道与数据质量；缺省 `day` |
-| 5 | `GET/HEAD /api/channels?from=&to=` | 渠道聚合：售出、token、TPS、缓存率、延迟分位、归属与 `top_model` |
-| 6 | `GET/HEAD /api/groups?from=&to=` | 分组聚合：渠道数、售出、token、请求、缓存率、延迟与 `top_model` |
-| 7 | `GET/HEAD /api/users?from=&to=` | 用户聚合：售出、token、请求与占比 |
-| 8 | `GET/HEAD /api/models?from=&to=` | 模型聚合：售出、请求、token、占比、额度/亿 Token 与上游账户 |
-| 9 | `GET/HEAD /api/capital?from=&to=` | 账户余额、区间成本 / 充值、7 日日均与续航 |
-| 10 | `GET/HEAD /api/upstreams?from=&to=` | 账户级账本：期初 / 期末余额、credits、consumption、毛利 |
-| 11 | `GET/HEAD /api/quality` | 源库最后时间、行数、任务记录、采集错误、活动告警、缺快照账户与 schema 状态 |
-| 12 | `GET/HEAD /api/errors?from=&to=` | nginx 4xx/5xx 按北京整点分桶、状态码 Top 8、路径组 Top 6；区间上限 31 天 |
-| 13 | `GET/HEAD /api/status?from=&to=&level=channel\|group&bucket=15m\|1h` | 渠道或分组健康；缺省 `level=channel`，桶宽按区间跨度选择 |
-| 14 | `GET/HEAD /api/routes` | 渠道路由与归属快照、abilities、最近 1 小时健康；只读看板库与源库 |
-| 15 | `GET/HEAD /api/rows?from=&to=&page=&page_size=` | 逐条明细，按 `t_ms DESC`；`page_size` 超限收敛到 200 |
-| 16 | `GET/HEAD /api/healthz` | 存活检查，返回 `{"ok":true}` |
-| 17 | `GET/HEAD/PATCH /api/settings` | 运行时设置读取与更新；字段、校验区间与采集器状态见 [SETTINGS.md](../docs/SETTINGS.md) |
-| 18 | `GET/HEAD /api/services` | 采集服务健康时序；支持 `range=24h\|7d` 或成对 `from`/`to` |
-| 19 | `GET/HEAD /api/site-logo` | 站点 / 渠道 / 账户图标；`kind=channel\|account\|site`，`id` 按类型校验，`v` 只接受 2 |
-| 20 | `GET/HEAD/POST /api/refresh` | 按页面请求补采与查询进度；实际采集只在常驻采集进程执行 |
+| 2 | `GET/HEAD /api/view?name=&range=\|from=&to=` | 单请求统一视图接口，按页面 `name` 返回全套所需字段与 `meta/range` |
+| 3 | `GET/HEAD /api/overview?from=&to=` | 收入、配额、请求、token、缓存率、延迟、上游成本与毛利 |
+| 4 | `GET/HEAD /api/trend?from=&to=&granularity=day\|hour` | 北京时间的收入 / 请求趋势；缺省 `day` |
+| 5 | `GET/HEAD /api/profit?from=&to=&granularity=day\|hour` | 账户盈利、渠道售出、未映射渠道与数据质量；缺省 `day` |
+| 6 | `GET/HEAD /api/channels?from=&to=` | 渠道聚合：售出、token、TPS、缓存率、延迟分位、归属与 `top_model` |
+| 7 | `GET/HEAD /api/groups?from=&to=` | 分组聚合：渠道数、售出、token、请求、缓存率、延迟与 `top_model` |
+| 8 | `GET/HEAD /api/users?from=&to=` | 用户聚合：售出、token、请求与占比 |
+| 9 | `GET/HEAD /api/models?from=&to=` | 模型聚合：售出、请求、token、占比、额度/亿 Token 与上游账户 |
+| 10 | `GET/HEAD /api/capital?from=&to=` | 账户余额、区间成本 / 充值、7 日日均与续航 |
+| 11 | `GET/HEAD /api/upstreams?from=&to=` | 账户级账本：期初 / 期末余额、credits、consumption、毛利 |
+| 12 | `GET/HEAD /api/quality` | 源库最后时间、行数、任务记录、采集错误、活动告警、缺快照账户与 schema 状态 |
+| 13 | `GET/HEAD /api/errors?from=&to=` | nginx 4xx/5xx 按北京整点分桶、状态码 Top 8、路径组 Top 6；区间上限 31 天 |
+| 14 | `GET/HEAD /api/status?from=&to=&level=channel\|group&bucket=15m\|1h` | 渠道或分组健康；缺省 `level=channel`，桶宽按区间跨度选择 |
+| 15 | `GET/HEAD /api/routes` | 渠道路由与归属快照、abilities、最近 1 小时健康；只读看板库与源库 |
+| 16 | `GET/HEAD /api/rows?from=&to=&page=&page_size=` | 逐条明细，按 `t_ms DESC`；`page_size` 超限收敛到 200 |
+| 17 | `GET/HEAD /api/healthz` | 存活检查，返回 `{"ok":true}` |
+| 18 | `GET/HEAD/PATCH /api/settings` | 运行时设置读取与更新；字段、校验区间与采集器状态见 [SETTINGS.md](../docs/SETTINGS.md) |
+| 19 | `GET/HEAD /api/services` | 采集服务健康时序；支持 `range=24h\|7d` 或成对 `from`/`to` |
+| 20 | `GET/HEAD /api/site-logo` | 站点 / 渠道 / 账户图标；`kind=channel\|account\|site`，`id` 按类型校验，`v` 只接受 2 |
+| 21 | `GET/HEAD/POST /api/refresh` | 按页面请求补采与查询进度；实际采集只在常驻采集进程执行 |
 
 各业务接口的响应字段、推导规则与归档并入行为见 [v2/README.md](./README.md#api)；本文只补充跨接口语义与独立端点。
 
 ## 端点语义补充
+
+### `/api/view`
+
+- 单次请求返回前端特定页面所需的全部视图数据，替代多端点并发扇出；`name` 必传且仅接受 `overview`、`profit`、`rank`、`models`、`channels_detail`、`groups_detail`、`upstreams`、`routes`、`quality`、`system`、`settings`，缺省或未知返回 400。
+- 支持预设 `range=24h|7d|today` 或显式成对 `from`/`to`（毫秒时间戳，规则与校验上限 31 天同其它接口）。`routes`、`quality`、`settings` 为非时窗视图；`system` 当入参超过 `MAX_ERROR_RANGE_MS` 时错误统计自动截断近 31 天。
+- 与前端采集交互解耦：前端首屏、侧栏切页、切换时间窗及顶部只读「刷新」仅请求 `GET /api/view`（辅以浏览器端 60 秒 SWR LRU 缓存）；仅当用户显式点击「同步上游」时，才发送 `POST /api/refresh`（`force: true`）。
 
 ### `/api/refresh`
 
